@@ -212,8 +212,10 @@ function isRegular(b) {
 }
 const tplFor = (b, kind) => kind === 'regular' ? ((S.templates || {}).regular || DEFAULT_REGULAR)
   : ((S.templates || {})[b.bach] || S.template || DEFAULT_TEMPLATE);
+const bachWords = b => b.baches && b.baches.length > 1 ? b.baches.slice(0, -1).join(', ') + ' and ' + b.baches.at(-1) : String(b.bach);
 function smsText(b, kind = isRegular(b) ? 'regular' : 'checkin') {
-  return tplFor(b, kind)
+  const multi = b.baches && b.baches.length > 1;
+  return tplFor(b, kind).replace(/\bBach \{bach\}/g, multi ? 'Baches {bach}' : 'Bach {bach}').replaceAll('{bach}', bachWords(b))
     .replaceAll('{me}', L.me || PEOPLE[0]).replaceAll('{partner}', PEOPLE.find(p => p !== (L.me || PEOPLE[0])))
     .replaceAll('{first}', firstName(b.name)).replaceAll('{name}', b.name)
     .replaceAll('{bach}', b.bach).replaceAll('{day}', fmtLong(b.start).replace(',', ''))
@@ -286,7 +288,7 @@ function taskHTML(t) {
     const ph = b.phone ? `<span class="phone">(${esc(b.phone)})</span>` : `<span class="warn">phone missing, upload a CSV</span>`;
     const reg = isRegular(b);
     const act = b.phone ? `<a class="act" href="${esc(smsHref(b))}" data-stop>${icon('send')}${reg ? 'Welcome' : 'Text'}</a>` : '';
-    return `<div class="task text ${done ? 'done' : ''}">${cb}${icon('send')}<div class="txt" data-open="${esc(bkKey(b))}">Send ${reg ? 'welcome-back ' : ''}text to <b>${esc(b.name)}</b>${reg ? ' <span class="star" title="Regular">★</span>' : ''} ${ph} checking-in to <b>Bach ${b.bach}</b></div>${act}</div>`;
+    return `<div class="task text ${done ? 'done' : ''}">${cb}${icon('send')}<div class="txt" data-open="${esc(bkKey(b))}">Send ${reg ? 'welcome-back ' : ''}text to <b>${esc(b.name)}</b>${reg ? ' <span class="star" title="Regular">★</span>' : ''} ${ph} checking-in to <b>${b.baches?.length > 1 ? 'Baches' : 'Bach'} ${bachWords(b)}</b></div>${act}</div>`;
   }
   const map = { clean: ['clean', 'spark', 'Clean'], turn: ['turn', 'turn', 'Turnover'], dbl: ['dbl', 'bolt', 'Double Turnover'] }[t.kind];
   return `<div class="task ${map[0]} ${done ? 'done' : ''}">${cb}${icon(map[1])}<div class="txt">${map[2]}</div><span class="where">${bachList(t.baches)}</span></div>`;
@@ -462,8 +464,11 @@ function renderSettings() {
 }
 
 function openBooking(key) {
-  const b = allBookings(S.snapshots).find(x => bkKey(x) === key);
+  const all = allBookings(S.snapshots);
+  let b = all.find(x => bkKey(x) === key);
   if (!b) return;
+  const sib = b.blocked ? [] : all.filter(x => !x.blocked && x !== b && x.start === b.start && regKey(x.name) && regKey(x.name) === regKey(b.name));
+  if (sib.length) b = { ...b, phone: b.phone || sib.find(x => x.phone)?.phone, baches: BACHES.filter(x => x === b.bach || sib.some(y => y.bach === x)) };
   const g = guestsOf(b);
   const kv = (ic, k, v) => `<div class="kv">${icon(ic)}<div><div class="k">${k}</div><div class="v">${v || '<span class="sub">–</span>'}</div></div></div>`;
   document.getElementById('sheet').innerHTML = `

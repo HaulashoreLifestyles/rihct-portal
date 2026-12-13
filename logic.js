@@ -226,7 +226,16 @@ export function tasksFor(date, bookings) {
   const live = bookings.filter(b => !b.blocked && !b.hidden);
   const ins = live.filter(b => b.start === date), outs = live.filter(b => b.end === date);
   const tasks = [];
-  for (const b of ins) tasks.push({ id: `${date}|text|${b.bach}|${normName(b.name)}`, kind: 'text', bach: b.bach, b });
+  // one text per guest: the same person checking in to several baches on the same day gets a single message
+  const byGuest = new Map();
+  for (const b of ins) { const k = normName(b.name) || b.uid || b.bach; (byGuest.get(k) || byGuest.set(k, []).get(k)).push(b); }
+  for (const [k, list] of byGuest) {
+    if (list.length === 1) { const b = list[0]; tasks.push({ id: `${date}|text|${b.bach}|${normName(b.name)}`, kind: 'text', bach: b.bach, b }); continue; }
+    const baches = BACHES.filter(x => list.some(b => b.bach === x));
+    const main = list.find(b => b.phone) || list[0];
+    const b = { ...main, phone: main.phone || list.find(x => x.phone)?.phone, baches };
+    tasks.push({ id: `${date}|text|${baches.join('+')}|${k}`, kind: 'text', bach: main.bach, b });
+  }
   const turns = [], cleans = [];
   for (const bach of BACHES) {
     const o = outs.some(b => b.bach === bach), i = ins.some(b => b.bach === bach);
