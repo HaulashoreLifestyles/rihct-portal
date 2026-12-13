@@ -265,7 +265,13 @@ function smsText(b, kind = isRegular(b) ? 'regular' : 'checkin') {
     .replaceAll('{date}', fmtFull(b.start)).replaceAll('{nights}', b.nights)
     .replaceAll('{checkout}', fmtLong(b.end).replace(',', ''));
 }
-const mailHref = (b, kind) => `mailto:${b.email}?subject=${encodeURIComponent(`Your stay at ${b.baches?.length > 1 ? 'Baches' : 'Bach'} ${bachWords(b)}, Rangitoto`)}&body=${encodeURIComponent(smsText(b, kind))}`;
+// phones open their mail app; computers open a Gmail draft (a mailto: link does nothing on a Mac with no mail app set up)
+const onPhone = /iPhone|iPad|iPod|Android/.test(navigator.userAgent);
+const mailSubject = b => `Your stay at ${b.baches?.length > 1 ? 'Baches' : 'Bach'} ${bachWords(b)}, Rangitoto`;
+const mailHref = (b, kind) => onPhone
+  ? `mailto:${b.email}?subject=${encodeURIComponent(mailSubject(b))}&body=${encodeURIComponent(smsText(b, kind))}`
+  : `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(b.email)}&su=${encodeURIComponent(mailSubject(b))}&body=${encodeURIComponent(smsText(b, kind))}`;
+const mailTarget = onPhone ? '' : ' target="_blank" rel="noopener"';
 const smsHref = (b, kind) => `sms:${b.phone}${/iPhone|iPad|Macintosh/.test(navigator.userAgent) ? '&' : '?'}body=${encodeURIComponent(smsText(b, kind))}`;
 
 /* ---------- rendering ---------- */
@@ -342,7 +348,7 @@ function taskHTML(t) {
     const ph = b.phone ? `<span class="phone">(${esc(b.phone)})</span>` : `<span class="warn">${b.email ? 'no phone, can email' : 'no phone or email'}</span>`;
     const reg = isRegular(b);
     const act = b.phone ? `<a class="act" href="${esc(smsHref(b))}" data-stop>${icon('send')}${reg ? 'Welcome' : 'Text'}</a>`
-      : b.email ? `<a class="act" href="${esc(mailHref(b))}" data-stop>${icon('mail')}Email</a>` : '';
+      : b.email ? `<a class="act" href="${esc(mailHref(b))}"${mailTarget} data-stop>${icon('mail')}Email</a>` : '';
     return `<div class="task text ${done ? 'done' : ''}">${cb}${icon('send')}<div class="txt" data-open="${esc(bkKey(b))}">Send ${reg ? 'welcome-back ' : ''}text to <b>${esc(b.name)}</b>${reg ? ' <span class="star" title="Regular">★</span>' : ''} ${ph} checking-in to <b>${b.baches?.length > 1 ? 'Baches' : 'Bach'} ${bachWords(b)}</b></div>${act}</div>`;
   }
   const map = { clean: ['clean', 'spark', 'Clean'], turn: ['turn', 'turn', 'Turnover'], dbl: ['dbl', 'bolt', 'Double Turnover'] }[t.kind];
@@ -594,7 +600,7 @@ function openBooking(key) {
       ${b.phone ? `<div class="btns"><a class="btn ${isRegular(b) ? 'sec' : 'pri'}" href="${esc(smsHref(b, 'checkin'))}">${icon('send')} Check-in text</a><a class="btn ${isRegular(b) ? 'pri' : 'sec'}" href="${esc(smsHref(b, 'regular'))}">${icon('send')} Welcome-back text</a><a class="btn sec" href="tel:${esc(b.phone)}">${icon('phone')} Call</a></div>` : (isOwner() ? `<p class="warn">No phone number in the Holiday Houses export. If you have it, add it here:</p>
         <div class="coveradd"><label>Phone<input type="tel" id="manualPhone" placeholder="021 123 4567" inputmode="tel"></label><button class="btn pri" data-addphone="${esc(key)}">Save number</button></div>`
         : `<p class="warn">No phone number for this guest yet.</p>`)}
-      ${b.email ? `<div class="btns"><a class="btn sec" href="${esc(mailHref(b, 'checkin'))}">${icon('mail')} Email check-in text</a><a class="btn sec" href="${esc(mailHref(b, 'regular'))}">${icon('mail')} Email welcome-back text</a></div>` : ''}
+      ${b.email ? `<div class="btns"><a class="btn sec" href="${esc(mailHref(b, 'checkin'))}"${mailTarget}>${icon('mail')} Email check-in text</a><a class="btn sec" href="${esc(mailHref(b, 'regular'))}"${mailTarget}>${icon('mail')} Email welcome-back text</a></div>` : ''}
       ${b.phoneManual && isOwner() ? `<p class="sub">Phone number added by hand. <a href="#" data-addphone="${esc(key)}" data-clear="1">Remove it</a></p>` : ''}
       ${!isOwner() ? '' : `<div class="btns"><button class="btn ghost" data-reg="${esc(key)}">${isRegular(b) ? '☆ Not a regular' : '★ Mark as a regular'}</button></div>`}`}
       ${b.notes ? `<div class="notes" style="margin-top:18px"><div class="kv">${icon('info')}<div><div class="k">Notes</div><div class="v" style="font-size:15px">${esc(b.notes)}</div></div></div></div>` : ''}
