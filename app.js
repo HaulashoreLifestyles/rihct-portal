@@ -36,6 +36,10 @@ const bachList = arr => 'Bach ' + (arr.length === 1 ? arr[0] : arr.slice(0, -1).
 let S = readJSON(CACHE) || { snapshots: {}, ticks: {}, changes: [], template: DEFAULT_TEMPLATE, feeds: {} };
 let L = Object.assign({ seenChangeId: 0, icsMap: {} }, readJSON(LOCAL) || {});
 let session = null, member = null, online = false;
+let role = L.role || 'owner', cover = L.cover || [], people = { members: [], requests: [], cover: [] };
+const isOwner = () => role === 'owner';
+const coverNow = () => { const t = todayStr(); return cover.find(c => addDays(c.start_date, -1) <= t && t <= c.end_date); };
+const nextCover = () => { const t = todayStr(); return cover.filter(c => c.start_date > t).sort((a, b) => a.start_date < b.start_date ? -1 : 1)[0]; };
 const ui = { tab: 'today', calMode: null, monthAnchor: null, weekAnchor: null, auth: 'signin', busy: false };
 
 function readJSON(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }
@@ -71,6 +75,15 @@ async function loadAll() {
   saveCache();
 }
 
+async function loadPeople() {
+  const [m, r, c] = await Promise.all([
+    sb.from('rihct_members').select('user_id,role,display_name,email,added_at').order('added_at'),
+    sb.from('rihct_requests').select('user_id,email,at').order('at'),
+    sb.from('rihct_cover').select('id,user_id,start_date,end_date').order('start_date'),
+  ]);
+  people = { members: m.data || [], requests: r.data || [], cover: c.data || [] };
+}
+
 let reloadT;
 function subscribe() {
   sb.channel('rihct')
@@ -90,10 +103,21 @@ async function start() {
 async function boot() {
   if (!session) { member = null; render(); return; }
   try {
-    const { data, error } = await sb.from('rihct_members').select('user_id').eq('user_id', session.user.id).maybeSingle();
+    const { data, error } = await sb.from('rihct_members').select('user_id,role').eq('user_id', session.user.id).maybeSingle();
     if (error) throw error;
     member = !!data;
-    if (member) { await loadAll(); subscribe(); }
+    if (!member) { await sb.from('rihct_requests').upsert({ user_id: session.user.id, email: session.user.email }, { ignoreDuplicates: true }); }
+    else {
+      role = data.role || 'owner';
+      if (role === 'helper') {
+        const c = await sb.from('rihct_cover').select('id,start_date,end_date').eq('user_id', session.user.id).order('start_date');
+        cover = c.data || [];
+      } else cover = [];
+      L.role = role; L.cover = cover; saveLocal();
+      if (isOwner() || coverNow()) { await loadAll(); subscribe(); }
+      else { S = { snapshots: {}, ticks: {}, changes: [], template: DEFAULT_TEMPLATE }; saveCache(); }
+      if (isOwner()) await loadPeople();
+    }
   } catch (e) {
     online = false; member = member ?? (Object.keys(S.snapshots).length ? true : null); // offline: show the cached copy
   }
@@ -103,6 +127,7 @@ async function boot() {
 /* ---------- uploads ---------- */
 async function importFiles(files) {
   if (!member) return toast('Sign in first.');
+  if (!isOwner()) return toast("Only Quincy's account can update the bookings.");
   const msgs = []; let nChanges = 0, done = [];
   for (const f of files) {
     const text = await f.text();
@@ -147,6 +172,7 @@ function guessBachForIcs(list) {
   return bestN >= 3 ? best : null;
 }
 async function checkNow(btn) {
+  if (!isOwner()) return;
   if (btn) { btn.disabled = true; btn.innerHTML = `${icon('turn')} Checking…`; }
   try {
     const { data, error } = await sb.functions.invoke('rihct-ical-sync', { body: { reason: 'app' } });
@@ -210,13 +236,22 @@ function isRegular(b) {
   if (v !== undefined) return !!v;
   return /\b(VIP|repeat|regular)/i.test(b.notes || '');
 }
-const tplFor = (b, kind) => kind === 'regular' ? ((S.templates || {}).regular || DEFAULT_REGULAR)
-  : ((S.templates || {})[b.bach] || S.template || DEFAULT_TEMPLATE);
+const baseTpl = (bach, kind) => kind === 'regular' ? ((S.templates || {}).regular || DEFAULT_REGULAR)
+  : ((S.templates || {})[bach] || S.template || DEFAULT_TEMPLATE);
+// "on my own" wording, worked out from the normal message unless a solo version has been written
+const soloize = t => t
+  .replace(/\{partner\} or I will/g, "I'll").replace(/\{partner\} or I'll/g, "I'll")
+  .replace(/\{partner\} and I are/g, "I'm").replace(/\{partner\} and I/g, 'I')
+  .replace(/\bWe're\b/g, "I'm").replace(/\bwe're\b/g, "I'm");
+const soloTpl = (bach, kind) => (S.templates || {})['solo' + (kind === 'regular' ? 'regular' : bach)] || soloize(baseTpl(bach, kind));
+const tplFor = (b, kind) => L.solo ? soloTpl(b.bach, kind) : baseTpl(b.bach, kind);
+const myName = () => L.me || (isOwner() ? PEOPLE[0] : 'me');
+const partnerName = () => isOwner() ? (PEOPLE.find(p => p !== myName()) || PEOPLE[1]) : (L.partner || 'my colleague');
 const bachWords = b => b.baches && b.baches.length > 1 ? b.baches.slice(0, -1).join(', ') + ' and ' + b.baches.at(-1) : String(b.bach);
 function smsText(b, kind = isRegular(b) ? 'regular' : 'checkin') {
   const multi = b.baches && b.baches.length > 1;
   return tplFor(b, kind).replace(/\bBach \{bach\}/g, multi ? 'Baches {bach}' : 'Bach {bach}').replaceAll('{bach}', bachWords(b))
-    .replaceAll('{me}', L.me || PEOPLE[0]).replaceAll('{partner}', PEOPLE.find(p => p !== (L.me || PEOPLE[0])))
+    .replaceAll('{me}', myName()).replaceAll('{partner}', partnerName())
     .replaceAll('{first}', firstName(b.name)).replaceAll('{name}', b.name)
     .replaceAll('{bach}', b.bach).replaceAll('{day}', fmtLong(b.start).replace(',', ''))
     .replaceAll('{date}', fmtFull(b.start)).replaceAll('{nights}', b.nights)
@@ -236,7 +271,7 @@ function renderNav() {
   const show = !!member;
   document.getElementById('topnav').style.visibility = show ? '' : 'hidden';
   document.getElementById('bottomnav').classList.toggle('hidden', !show);
-  document.getElementById('uploadBtn').classList.toggle('hidden', !show);
+  document.getElementById('uploadBtn').classList.toggle('hidden', !show || !isOwner());
   document.getElementById('settingsBtn').classList.toggle('hidden', !show);
   const n = unseenCount();
   const b = t => t.id === 'changes' && n ? `<span class="badge">${n}</span>` : '';
@@ -249,6 +284,7 @@ function render() {
   if (!session && !(member && !online)) { m.innerHTML = renderSignIn(); return; }
   if (member === false) { m.innerHTML = renderWaiting(); return; }
   if (member == null) { m.innerHTML = `<div class="card"><p class="sub">Loading…</p></div>`; return; }
+  if (!isOwner() && !coverNow() && ui.tab !== 'settings') { m.innerHTML = renderNotCovering(); return; }
   const B = allBookings(S.snapshots);
   const offline = !online ? `<div class="banner">${icon('info')} Offline. Showing the copy saved on this phone${S.loadedAt ? ' from ' + fmtStamp(S.loadedAt) : ''}.</div>` : '';
   if (!Object.keys(S.snapshots).length && ui.tab !== 'settings') { m.innerHTML = offline + renderWelcome(); return; }
@@ -269,12 +305,21 @@ function renderSignIn() {
     <p class="sub">${up ? 'Already have an account?' : 'First time here?'} <a href="#" data-act="${up ? 'toSignin' : 'toSignup'}">${up ? 'Sign in' : 'Create an account'}</a>
     ${up ? '' : ` · <a href="#" data-act="forgot">Forgot password</a>`}</p></div>`;
 }
+const fmtRange = c => `${fmtDay(c.start_date)} to ${fmtDay(c.end_date)}`;
+function renderNotCovering() {
+  const n = nextCover();
+  return `<div class="card"><h1>Kia ora${L.me ? ' ' + esc(L.me) : ''}</h1>
+    <p>You're not covering at the moment, so the bookings are hidden.</p>
+    <p class="sub">${n ? `Your next cover is <b>${fmtRange(n)}</b>. The bookings open the day before it starts.` : 'Quincy will add your cover dates. The bookings open the day before your cover starts.'}</p>
+    <div class="btns"><button class="btn sec" data-act="recheck">Check again</button><button class="btn ghost" data-tab="settings">${icon('gear')} Settings</button></div></div>`;
+}
 function renderWaiting() {
   return `<div class="card"><h1>Almost there</h1><p>You're signed in as <b>${esc(session.user.email)}</b>, but this account hasn't been given access to the bookings yet.</p>
-    <p class="sub">Ask Quincy to add this email. Once added, pull down or reopen the app.</p>
+    <p class="sub">Quincy has been sent your request and can approve it in Settings › People. Once approved, tap Check again.</p>
     <div class="btns"><button class="btn sec" data-act="recheck">Check again</button><button class="btn ghost" data-act="signout">Sign out</button></div></div>`;
 }
 function renderWelcome() {
+  if (!isOwner()) return `<div class="card"><h1>Bach Bookings</h1><p>No bookings to show yet.</p></div>`;
   return `<div class="card"><h1>Bach Bookings</h1>
   <p>No bookings yet. Tap <b>Check now</b> to read the Holiday Houses calendars, then upload each bach's CSV to add phone numbers and guest counts.</p>
   <div class="btns"><button class="btn pri" data-act="check">${icon('turn')} Check now</button><button class="btn sec" data-act="upload">${icon('up')} Upload CSV</button></div></div>`;
@@ -329,15 +374,18 @@ function renderToday(B) {
     return `<div class="tn ${BACH_CLASS[bach]}" data-open="${esc(bkKey(b))}" style="cursor:pointer"><div class="b">Bach ${bach}</div><div class="n">${esc(b.name)}</div>
       <div class="m">Night ${night} of ${b.nights}${g != null ? ` · ${g} guest${g === 1 ? '' : 's'}` : ''} · leaves ${fmtDay(b.end)}</div></div>`;
   }).join('');
-  const who = L.me ? '' : `<div class="banner">${icon('user')} Whose phone is this? It's used to sign your check-in texts. ${PEOPLE.map(p => `<button class="btn sec" data-me="${p}">${p}</button>`).join('')}</div>`;
-  return `${who}${banner}
+  const who = L.me ? '' : isOwner()
+    ? `<div class="banner">${icon('user')} Whose phone is this? It's used to sign your check-in texts. ${PEOPLE.map(p => `<button class="btn sec" data-me="${p}">${p}</button>`).join('')}</div>`
+    : `<div class="banner">${icon('user')} Add your name so the check-in texts are signed by you. <button class="btn sec" data-tab="settings">Add my name</button></div>`;
+  const cv = !isOwner() && coverNow() ? `<div class="banner">${icon('date')} You're covering ${fmtRange(coverNow())}${L.solo ? ', on your own' : L.partner ? ' with ' + esc(L.partner) : ''}. <button class="btn sec" data-tab="settings">Change</button></div>` : '';
+  return `${who}${cv}${banner}
   <div class="card"><h1>${fmtLong(t)}</h1><div class="sub">Who's in tonight</div><div class="tonight">${cards}</div></div>
   <div class="card"><h2>Today and tomorrow</h2>
     ${dayBlock(t, B, { showEmpty: true, title: 'Today' })}
     ${dayBlock(tm, B, { showEmpty: true, title: 'Tomorrow · ' + fmtLong(tm) })}
   </div>
-  <div class="card"><div class="row"><h2>Data</h2><span class="spacer"></span><button class="btn sec" data-act="check">${icon('turn')} Check now</button><button class="btn ghost" data-tab="settings">${icon('gear')}</button></div>
-  <p class="sub" style="margin:6px 0 0">The calendars are checked automatically every morning at 8 am.</p>${statusHTML()}</div>`;
+  ${!isOwner() ? '' : `<div class="card"><div class="row"><h2>Data</h2><span class="spacer"></span><button class="btn sec" data-act="check">${icon('turn')} Check now</button><button class="btn ghost" data-tab="settings">${icon('gear')}</button></div>
+  <p class="sub" style="margin:6px 0 0">The calendars are checked automatically every morning at 8 am.</p>${statusHTML()}</div>`}`;
 }
 
 function weekSection(title, from, B, open) {
@@ -435,7 +483,50 @@ function renderChanges() {
   return `<div class="card"><h1>What's changed</h1><div class="sub">Newest first. Only stays that haven't finished yet are compared.</div><div style="margin-top:8px">${rows}</div></div>`;
 }
 
+function thisPhoneHTML() {
+  const solo = `<label class="chk"><input type="checkbox" id="soloBox" ${L.solo ? 'checked' : ''}> Working on my own</label>`;
+  if (isOwner()) return `<div class="card"><h2>This phone</h2><p class="sub">Check-in texts sent from this phone are signed by:</p>
+    <div class="seg">${PEOPLE.map(p => `<button data-me="${p}" class="${(L.me || '') === p ? 'on' : ''}">${p}</button>`).join('')}</div>
+    <p class="sub" style="margin-top:12px">Tick this when the other one is away, so the texts say "I" instead of naming them.</p>${solo}</div>`;
+  return `<div class="card"><h2>This phone</h2><p class="sub">Your check-in texts are signed with these names.</p>
+    <label>Your name<input id="meName" value="${esc(L.me || '')}" placeholder="e.g. Sam"></label>
+    <label>Working with<input id="partnerName" value="${esc(L.partner || '')}" placeholder="Their first name" ${L.solo ? 'disabled' : ''}></label>
+    ${solo}
+    <div class="btns"><button class="btn pri" data-act="savePhone">Save</button></div></div>`;
+}
+function helperSettings() {
+  const mine = cover.filter(c => c.end_date >= todayStr());
+  return `<div class="card"><h1>Settings</h1><h2 style="margin-top:14px">Your cover dates</h2>
+    ${mine.length ? mine.map(c => `<div class="kvrow">${icon('date')} ${fmtRange(c)}${coverNow() === c ? ' <span class="pillnote">now</span>' : ''}</div>`).join('') : '<p class="sub">None booked yet. Quincy adds these.</p>'}
+    <p class="sub">During your cover you can see the bookings, tick off to-dos, send texts and see changes from the day before your cover started.</p></div>
+  ${thisPhoneHTML()}
+  <div class="card"><h2>Phone alerts</h2><div id="alertBox" class="sub">${alertStatusHTML()}</div><p class="sub">Alerts only come through while you're covering.</p></div>
+  <div class="card"><h2>Account</h2><p class="sub">Signed in as ${esc(session?.user?.email || '')}.</p>
+    <button class="btn ghost" data-act="signout" style="color:var(--dbl-ink)">Sign out</button></div>`;
+}
+function peopleHTML() {
+  const helpers = people.members.filter(m => m.role === 'helper');
+  const t = todayStr();
+  const req = people.requests.filter(r => !people.members.some(m => m.user_id === r.user_id));
+  return `<div class="card"><h2>People</h2>
+    <p class="sub">Cover helpers sign up with their own email on this app. They then appear here for you to approve. Helpers can only see bookings and changes during their cover dates, from the day before. They can tick off to-dos and send texts, but can't change anything else.</p>
+    ${req.length ? `<h3 class="ph">Waiting for approval</h3>` + req.map(r => `<div class="person"><div><b>${esc(r.email || 'Unknown')}</b><div class="sub">asked ${fmtStamp(r.at)}</div></div>
+      <input class="pname" data-name-for="${r.user_id}" placeholder="Their name">
+      <div class="btns"><button class="btn pri" data-approve="${r.user_id}" data-email="${esc(r.email || '')}">Allow as helper</button><button class="btn ghost" data-decline="${r.user_id}">Decline</button></div></div>`).join('') : ''}
+    <h3 class="ph">Helpers</h3>
+    ${helpers.length ? helpers.map(h => {
+      const cs = people.cover.filter(c => c.user_id === h.user_id && c.end_date >= addDays(t, -7));
+      const now = cs.some(c => addDays(c.start_date, -1) <= t && t <= c.end_date);
+      return `<div class="person"><div><b>${esc(h.display_name || h.email)}</b>${now ? ' <span class="pillnote">covering now</span>' : ''}<div class="sub">${esc(h.email || '')}</div></div>
+        ${cs.map(c => `<div class="kvrow">${icon('date')} ${fmtRange(c)} <button class="iconbtn sm" data-uncover="${c.id}" aria-label="Remove these dates">${icon('x')}</button></div>`).join('') || '<div class="sub">No cover dates yet.</div>'}
+        <div class="coveradd"><label>From<input type="date" data-from="${h.user_id}" min="${t}"></label><label>To<input type="date" data-to="${h.user_id}" min="${t}"></label>
+        <button class="btn sec" data-addcover="${h.user_id}">Add dates</button></div>
+        <button class="btn ghost" data-rmhelper="${h.user_id}" style="color:var(--dbl-ink)">Remove helper</button></div>`;
+    }).join('') : '<p class="sub">No helpers yet.</p>'}
+  </div>`;
+}
 function renderSettings() {
+  if (!isOwner()) return helperSettings();
   return `<div class="card"><h1>Settings</h1>
     <h2 style="margin-top:14px">Update bookings</h2>
     <p class="sub">The calendars are read automatically at 8 am. Upload each bach's CSV from Holiday Houses to add phone numbers and guest counts. You can pick several files at once.</p>
@@ -449,6 +540,11 @@ function renderSettings() {
       <textarea data-tpl="${b}">${esc((S.templates || {})[b] || S.template || DEFAULT_TEMPLATE)}</textarea></div>`).join('')}
     <div class="tplbox"><div class="hd2 creg">★ Regulars (welcome back)</div>
       <textarea data-tpl="regular">${esc((S.templates || {}).regular || DEFAULT_REGULAR)}</textarea></div>
+    <details class="solo"><summary>"On my own" versions</summary>
+      <p class="sub">Used when whoever is sending is working alone (ticked in This phone). They start as the messages above with the other person's name taken out. Edit them if you'd like different wording.</p>
+      ${[...BACHES, 'regular'].map(b => `<div class="tplbox"><div class="hd2 ${b === 'regular' ? 'creg' : BACH_CLASS[b]}">${b === 'regular' ? '★ Regulars' : 'Bach ' + b}, on my own</div>
+      <textarea data-tpl="solo${b}">${esc(soloTpl(b, b === 'regular' ? 'regular' : 'checkin'))}</textarea></div>`).join('')}
+    </details>
     <div class="btns"><button class="btn pri" data-act="savetpl">Save messages</button></div>
   </div>
   <div class="card"><h2>Regulars</h2>
@@ -457,8 +553,8 @@ function renderSettings() {
     <div class="btns"><button class="btn pri" data-act="saveregs">Save regulars</button></div>
   </div>
   <div class="card"><h2>Phone alerts</h2><div id="alertBox" class="sub">${alertStatusHTML()}</div></div>
-  <div class="card"><h2>This phone</h2><p class="sub">Check-in texts sent from this phone are signed by:</p>
-    <div class="seg">${PEOPLE.map(p => `<button data-me="${p}" class="${(L.me || '') === p ? 'on' : ''}">${p}</button>`).join('')}</div></div>
+  ${thisPhoneHTML()}
+  ${peopleHTML()}
   <div class="card"><h2>Account</h2><p class="sub">Signed in as ${esc(session?.user?.email || '')}. Signing out removes the bookings saved on this device until you sign in again.</p>
     <button class="btn ghost" data-act="signout" style="color:var(--dbl-ink)">Sign out</button></div>`;
 }
@@ -486,10 +582,34 @@ function openBooking(key) {
         ${kv('info', 'House ID', esc(b.houseId))}
       </div>
       ${b.phone ? `<div class="btns"><a class="btn ${isRegular(b) ? 'sec' : 'pri'}" href="${esc(smsHref(b, 'checkin'))}">${icon('send')} Check-in text</a><a class="btn ${isRegular(b) ? 'pri' : 'sec'}" href="${esc(smsHref(b, 'regular'))}">${icon('send')} Welcome-back text</a><a class="btn sec" href="tel:${esc(b.phone)}">${icon('phone')} Call</a></div>` : `<p class="warn">No phone number yet. Upload this bach's CSV to add it.</p>`}
-      <div class="btns"><button class="btn ghost" data-reg="${esc(key)}">${isRegular(b) ? '☆ Not a regular' : '★ Mark as a regular'}</button></div>`}
+      ${!isOwner() ? '' : `<div class="btns"><button class="btn ghost" data-reg="${esc(key)}">${isRegular(b) ? '☆ Not a regular' : '★ Mark as a regular'}</button></div>`}`}
       ${b.notes ? `<div class="notes" style="margin-top:18px"><div class="kv">${icon('info')}<div><div class="k">Notes</div><div class="v" style="font-size:15px">${esc(b.notes)}</div></div></div></div>` : ''}
     </div>`;
   document.getElementById('modal').classList.add('on');
+}
+async function peopleAction(el) {
+  const d = el.dataset; let r;
+  if (d.approve) {
+    const name = document.querySelector(`[data-name-for="${d.approve}"]`)?.value.trim();
+    if (!name) { toast('Type their name first.'); return; }
+    r = await sb.from('rihct_members').insert({ user_id: d.approve, role: 'helper', display_name: name, email: d.email || null });
+    if (!r.error) { await sb.from('rihct_requests').delete().eq('user_id', d.approve); toast(`${name} can now sign in. Add their cover dates below.`); }
+  } else if (d.decline) {
+    r = await sb.from('rihct_requests').delete().eq('user_id', d.decline);
+  } else if (d.addcover) {
+    const from = document.querySelector(`[data-from="${d.addcover}"]`).value, to = document.querySelector(`[data-to="${d.addcover}"]`).value;
+    if (!from || !to || to < from) { toast('Pick a start date and an end date.'); return; }
+    r = await sb.from('rihct_cover').insert({ user_id: d.addcover, start_date: from, end_date: to });
+    if (!r.error) toast(`Cover added: ${fmtDay(from)} to ${fmtDay(to)}.`);
+  } else if (d.uncover) {
+    r = await sb.from('rihct_cover').delete().eq('id', +d.uncover);
+  } else if (d.rmhelper) {
+    const h = people.members.find(m => m.user_id === d.rmhelper);
+    if (!confirm(`Remove ${h?.display_name || 'this helper'}? They won't be able to see the bookings any more.`)) return;
+    r = await sb.from('rihct_members').delete().eq('user_id', d.rmhelper);
+  }
+  if (r?.error) toast('Could not save: ' + r.error.message);
+  await loadPeople(); render();
 }
 async function saveRegulars(value, msg) {
   const { error } = await sb.from('rihct_settings').upsert({ key: 'regulars', value, updated_at: new Date().toISOString() });
@@ -516,6 +636,8 @@ document.addEventListener('click', async e => {
   if (e.target.closest('[data-stop]') || e.target.matches('input[type=checkbox]')) return;
   const meBtn = e.target.closest('[data-me]');
   if (meBtn) { L.me = meBtn.dataset.me; saveLocal(); render(); toast(`This phone will sign texts as ${L.me}.`); return; }
+  const pb = e.target.closest('[data-approve],[data-decline],[data-addcover],[data-uncover],[data-rmhelper]');
+  if (pb && isOwner()) { await peopleAction(pb); return; }
   const el = e.target.closest('[data-tab],[data-open],[data-act],[data-cal],[data-month],[data-week],[data-reg]');
   if (!el) { if (e.target.id === 'modal') closeModal(); return; }
   const d = el.dataset;
@@ -538,6 +660,12 @@ document.addEventListener('click', async e => {
     const { error } = await sb.from('rihct_settings').upsert({ key: 'templates', value, updated_at: new Date().toISOString() });
     if (error) toast('Could not save: ' + error.message); else { S.templates = value; saveCache(); toast('Messages saved for both phones.'); }
   }
+  else if (d.act === 'savePhone') {
+    L.me = document.getElementById('meName').value.trim() || null;
+    L.partner = document.getElementById('partnerName').value.trim() || null;
+    L.solo = document.getElementById('soloBox').checked; saveLocal(); render();
+    toast(`Texts will be signed by ${L.me || 'you'}${L.solo ? ', on your own' : L.partner ? ' with ' + L.partner : ''}.`);
+  }
   else if (d.act === 'saveregs') {
     const names = document.getElementById('regList').value.split('\n').map(regKey).filter(Boolean);
     const value = Object.fromEntries(Object.entries(S.regulars || {}).filter(([, v]) => !v));
@@ -548,7 +676,7 @@ document.addEventListener('click', async e => {
     const b = allBookings(S.snapshots).find(x => bkKey(x) === d.reg);
     if (b) { const now = !isRegular(b); await saveRegulars({ ...(S.regulars || {}), [regKey(b.name)]: now }, now ? `${firstName(b.name)} is now a regular ★` : `${firstName(b.name)} is no longer a regular.`); openBooking(d.reg); }
   }
-  else if (d.act === 'signout') { await sb.auth.signOut(); S = { snapshots: {}, ticks: {}, changes: [], template: DEFAULT_TEMPLATE }; saveCache(); ui.tab = 'today'; }
+  else if (d.act === 'signout') { await sb.auth.signOut(); role = 'owner'; cover = []; delete L.role; delete L.cover; saveLocal(); S = { snapshots: {}, ticks: {}, changes: [], template: DEFAULT_TEMPLATE }; saveCache(); ui.tab = 'today'; }
   else if (d.act === 'recheck') boot();
   else if (d.act === 'alertsOn') enableAlerts(el);
   else if (d.act === 'alertsOff') disableAlerts();
@@ -577,6 +705,11 @@ document.addEventListener('submit', async e => {
   }
 });
 document.addEventListener('change', async e => {
+  if (e.target.id === 'soloBox') {
+    const p = document.getElementById('partnerName'); if (p) p.disabled = e.target.checked;
+    if (isOwner()) { L.solo = e.target.checked; saveLocal(); toast(L.solo ? 'Texts from this phone will say you are on your own.' : `Texts will mention ${partnerName()} again.`); }
+    return;
+  }
   if (!e.target.matches('[data-tick]')) return;
   const id = e.target.dataset.tick, on = e.target.checked;
   e.target.closest('.task').classList.toggle('done', on);

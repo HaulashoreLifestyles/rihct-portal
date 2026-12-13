@@ -209,8 +209,22 @@ textarea{width:100%;min-height:120px;border:1px solid var(--line);border-radius:
 .hidden{display:none!important}
 .auth{max-width:440px;margin:30px auto}
 .auth form{display:grid;gap:12px;margin:16px 0}
-.auth label{display:grid;gap:6px;font-weight:600;font-size:14px}
-.auth input{font:inherit;font-size:16px;padding:12px;border:1px solid var(--line);border-radius:10px}
+.auth label,.card label:not(.chk){display:grid;gap:6px;font-weight:600;font-size:14px;margin-top:10px}
+.auth input,.card label input,.pname{font:inherit;font-size:16px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;width:100%;box-sizing:border-box}
+.card label input:disabled{background:#f1f5f9;color:var(--muted)}
+.chk{display:flex;align-items:center;gap:10px;font-weight:600;margin-top:12px}
+.card .chk input{width:22px;height:22px;flex:none;padding:0}
+.ph{font-size:15px;margin:18px 0 6px;color:var(--navy)}
+.person{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px;display:grid;gap:8px}
+.kvrow{display:flex;align-items:center;gap:8px;font-weight:600}
+.kvrow .i{width:18px;height:18px}
+.pillnote{display:inline-block;background:#e7f6ec;color:#1f7a3d;border-radius:999px;padding:2px 8px;font-size:12px;font-weight:700}
+.iconbtn.sm{width:28px;height:28px}
+.coveradd{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end}
+.coveradd label{margin-top:0}
+@media (max-width:420px){.coveradd{grid-template-columns:1fr 1fr}.coveradd .btn{grid-column:1/-1}}
+details.solo{margin-top:14px}
+details.solo summary{font-weight:700;cursor:pointer;color:var(--navy)}
 .btn[disabled]{opacity:.6}
 .tplbox{margin-top:14px}
 .star{color:#c98a00;font-weight:800}
