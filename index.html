@@ -43,6 +43,8 @@ header{background:var(--blue);color:#fff;position:sticky;top:0;z-index:20;paddin
 .topnav button,.pill{border:0;background:transparent;color:#fff;padding:9px 14px;border-radius:999px;font-weight:600;display:flex;gap:8px;align-items:center}
 .topnav button.on{background:#fff;color:var(--navy)}
 .pill{background:#fff;color:var(--navy)}
+.iconpill{padding:9px 11px}
+@media (max-width:420px){#uploadBtn .lbl{display:none}}
 .badge{background:var(--dbl-ink);color:#fff;border-radius:999px;font-size:11px;font-weight:700;padding:1px 6px;margin-left:2px}
 
 main{max-width:1200px;margin:0 auto;padding:16px 14px calc(96px + var(--safe-b))}
@@ -242,6 +244,7 @@ footer{text-align:center;color:var(--muted);font-size:13px;padding:10px 0 30px}
   <div class="hwrap">
     <div class="brand"><svg class="i"><use href="#i-home"/></svg><span>RIHCT Portal</span></div>
     <div class="topnav" id="topnav"></div>
+    <button class="pill iconpill" id="settingsBtn" data-tab="settings" title="Settings and sign out" aria-label="Settings and sign out"><svg class="i"><use href="#i-gear"/></svg></button>
     <button class="pill" id="uploadBtn" title="Upload CSV or calendar files"><svg class="i"><use href="#i-up"/></svg><span class="lbl">Update</span></button>
   </div>
 </header>

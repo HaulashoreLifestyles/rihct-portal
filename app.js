@@ -179,6 +179,7 @@ function renderNav() {
   document.getElementById('topnav').style.visibility = show ? '' : 'hidden';
   document.getElementById('bottomnav').classList.toggle('hidden', !show);
   document.getElementById('uploadBtn').classList.toggle('hidden', !show);
+  document.getElementById('settingsBtn').classList.toggle('hidden', !show);
   const n = unseenCount();
   const b = t => t.id === 'changes' && n ? `<span class="badge">${n}</span>` : '';
   document.getElementById('topnav').innerHTML = TABS.map(t => `<button data-tab="${t.id}" class="${ui.tab === t.id ? 'on' : ''}">${icon(t.icon)}${t.label}${b(t)}</button>`).join('');
@@ -387,8 +388,8 @@ function renderSettings() {
     <textarea id="tpl">${esc(S.template)}</textarea>
     <div class="btns"><button class="btn pri" data-act="savetpl">Save message</button><button class="btn ghost" data-act="resettpl">Reset</button></div>
   </div>
-  <div class="card"><h2>Account</h2><p class="sub">Signed in as ${esc(session?.user?.email || '')}</p>
-    <button class="btn ghost" data-act="signout">Sign out</button></div>`;
+  <div class="card"><h2>Account</h2><p class="sub">Signed in as ${esc(session?.user?.email || '')}. Signing out removes the bookings saved on this device until you sign in again.</p>
+    <button class="btn ghost" data-act="signout" style="color:var(--dbl-ink)">Sign out</button></div>`;
 }
 
 function openBooking(key) {
