@@ -63,6 +63,8 @@ async function loadAll() {
   S.template = tpl ? tpl.value : DEFAULT_TEMPLATE;
   const tpls = settings.data.find(x => x.key === 'templates');
   S.templates = tpls ? tpls.value : {};
+  const regs = settings.data.find(x => x.key === 'regulars');
+  S.regulars = regs ? regs.value : {};
   if (!L.started) { L.started = true; L.seenChangeId = S.changes[0]?.id || 0; saveLocal(); } // first sign-in on this device: start fresh
   S.loadedAt = new Date().toISOString();
   online = true;
@@ -200,15 +202,25 @@ async function disableAlerts() {
 }
 
 /* ---------- SMS ---------- */
-function smsText(b) {
-  return ((S.templates || {})[b.bach] || S.template || DEFAULT_TEMPLATE)
+const DEFAULT_REGULAR = "Kia ora {first}, welcome back to Rangitoto! It's {me} here. Great to have you staying with us again at Bach {bach} from {day}. Let me know roughly when you're arriving, and if there's anything you need before you get here. See you soon!";
+const regKey = n => String(n || '').toLowerCase().replace(/[^a-z ]/g, '').replace(/\s+/g, ' ').trim();
+function isRegular(b) {
+  if (!b || b.blocked || !b.name) return false;
+  const v = (S.regulars || {})[regKey(b.name)];
+  if (v !== undefined) return !!v;
+  return /\b(VIP|repeat|regular)/i.test(b.notes || '');
+}
+const tplFor = (b, kind) => kind === 'regular' ? ((S.templates || {}).regular || DEFAULT_REGULAR)
+  : ((S.templates || {})[b.bach] || S.template || DEFAULT_TEMPLATE);
+function smsText(b, kind = isRegular(b) ? 'regular' : 'checkin') {
+  return tplFor(b, kind)
     .replaceAll('{me}', L.me || PEOPLE[0]).replaceAll('{partner}', PEOPLE.find(p => p !== (L.me || PEOPLE[0])))
     .replaceAll('{first}', firstName(b.name)).replaceAll('{name}', b.name)
     .replaceAll('{bach}', b.bach).replaceAll('{day}', fmtLong(b.start).replace(',', ''))
     .replaceAll('{date}', fmtFull(b.start)).replaceAll('{nights}', b.nights)
     .replaceAll('{checkout}', fmtLong(b.end).replace(',', ''));
 }
-const smsHref = b => `sms:${b.phone}${/iPhone|iPad|Macintosh/.test(navigator.userAgent) ? '&' : '?'}body=${encodeURIComponent(smsText(b))}`;
+const smsHref = (b, kind) => `sms:${b.phone}${/iPhone|iPad|Macintosh/.test(navigator.userAgent) ? '&' : '?'}body=${encodeURIComponent(smsText(b, kind))}`;
 
 /* ---------- rendering ---------- */
 const TABS = [
@@ -272,8 +284,9 @@ function taskHTML(t) {
   if (t.kind === 'text') {
     const b = t.b;
     const ph = b.phone ? `<span class="phone">(${esc(b.phone)})</span>` : `<span class="warn">phone missing, upload a CSV</span>`;
-    const act = b.phone ? `<a class="act" href="${esc(smsHref(b))}" data-stop>${icon('send')}Text</a>` : '';
-    return `<div class="task text ${done ? 'done' : ''}">${cb}${icon('send')}<div class="txt" data-open="${esc(bkKey(b))}">Send text to <b>${esc(b.name)}</b> ${ph} checking-in to <b>Bach ${b.bach}</b></div>${act}</div>`;
+    const reg = isRegular(b);
+    const act = b.phone ? `<a class="act" href="${esc(smsHref(b))}" data-stop>${icon('send')}${reg ? 'Welcome' : 'Text'}</a>` : '';
+    return `<div class="task text ${done ? 'done' : ''}">${cb}${icon('send')}<div class="txt" data-open="${esc(bkKey(b))}">Send ${reg ? 'welcome-back ' : ''}text to <b>${esc(b.name)}</b>${reg ? ' <span class="star" title="Regular">★</span>' : ''} ${ph} checking-in to <b>Bach ${b.bach}</b></div>${act}</div>`;
   }
   const map = { clean: ['clean', 'spark', 'Clean'], turn: ['turn', 'turn', 'Turnover'], dbl: ['dbl', 'bolt', 'Double Turnover'] }[t.kind];
   return `<div class="task ${map[0]} ${done ? 'done' : ''}">${cb}${icon(map[1])}<div class="txt">${map[2]}</div><span class="where">${bachList(t.baches)}</span></div>`;
@@ -432,7 +445,14 @@ function renderSettings() {
     <p class="sub">Each bach has its own message, used by the Text button on both phones. You can use {me} (whoever's phone it is), {partner} (the other one), {first}, {name}, {bach}, {day}, {date}, {nights} and {checkout}; they fill in automatically.</p>
     ${BACHES.map(b => `<div class="tplbox"><div class="hd2 ${BACH_CLASS[b]}">Bach ${b}</div>
       <textarea data-tpl="${b}">${esc((S.templates || {})[b] || S.template || DEFAULT_TEMPLATE)}</textarea></div>`).join('')}
+    <div class="tplbox"><div class="hd2 creg">★ Regulars (welcome back)</div>
+      <textarea data-tpl="regular">${esc((S.templates || {}).regular || DEFAULT_REGULAR)}</textarea></div>
     <div class="btns"><button class="btn pri" data-act="savetpl">Save messages</button></div>
+  </div>
+  <div class="card"><h2>Regulars</h2>
+    <p class="sub">Guests on this list get the welcome-back text instead of the check-in text. One name per line, as it appears on Holiday Houses. You can also tap ★ on any booking. Bookings with "VIP" or "repeat" in the notes count as regulars too, unless you untick them.</p>
+    <textarea id="regList" placeholder="e.g. Jane Smith">${esc(Object.entries(S.regulars || {}).filter(([, v]) => v).map(([k]) => k.replace(/\b\w/g, c => c.toUpperCase())).join('\n'))}</textarea>
+    <div class="btns"><button class="btn pri" data-act="saveregs">Save regulars</button></div>
   </div>
   <div class="card"><h2>Phone alerts</h2><div id="alertBox" class="sub">${alertStatusHTML()}</div></div>
   <div class="card"><h2>This phone</h2><p class="sub">Check-in texts sent from this phone are signed by:</p>
@@ -453,17 +473,23 @@ function openBooking(key) {
         <div class="s" style="color:var(--ink)">${fmtFull(b.start)} → ${fmtFull(b.end)} (${b.nights} night${b.nights > 1 ? 's' : ''})</div></div>
       ${b.blocked ? `<p class="sub" style="margin-top:16px">These dates are blocked on Holiday Houses.</p>` : `
       <div class="grid2">
-        ${kv('user', 'Guest Name', esc(b.name))}
+        ${kv('user', 'Guest Name', esc(b.name) + (isRegular(b) ? ' <span class="star">★ Regular</span>' : ''))}
         ${kv('users', 'Guests', g != null ? `${g} (Adults: ${b.adults || 0}, Children: ${b.children || 0})` : '')}
         ${kv('mail', 'Email', b.email ? `<a href="mailto:${esc(b.email)}">${esc(b.email)}</a>` : '')}
         ${kv('phone', 'Phone', b.phone ? `<a href="tel:${esc(b.phone)}">${esc(b.phoneRaw || b.phone)}</a>` : '')}
         ${kv('date', 'Enquiry Date', esc(b.enquiry))}
         ${kv('info', 'House ID', esc(b.houseId))}
       </div>
-      ${b.phone ? `<div class="btns"><a class="btn pri" href="${esc(smsHref(b))}">${icon('send')} Text</a><a class="btn sec" href="tel:${esc(b.phone)}">${icon('phone')} Call</a></div>` : `<p class="warn">No phone number yet. Upload this bach's CSV to add it.</p>`}`}
+      ${b.phone ? `<div class="btns"><a class="btn ${isRegular(b) ? 'sec' : 'pri'}" href="${esc(smsHref(b, 'checkin'))}">${icon('send')} Check-in text</a><a class="btn ${isRegular(b) ? 'pri' : 'sec'}" href="${esc(smsHref(b, 'regular'))}">${icon('send')} Welcome-back text</a><a class="btn sec" href="tel:${esc(b.phone)}">${icon('phone')} Call</a></div>` : `<p class="warn">No phone number yet. Upload this bach's CSV to add it.</p>`}
+      <div class="btns"><button class="btn ghost" data-reg="${esc(key)}">${isRegular(b) ? '☆ Not a regular' : '★ Mark as a regular'}</button></div>`}
       ${b.notes ? `<div class="notes" style="margin-top:18px"><div class="kv">${icon('info')}<div><div class="k">Notes</div><div class="v" style="font-size:15px">${esc(b.notes)}</div></div></div></div>` : ''}
     </div>`;
   document.getElementById('modal').classList.add('on');
+}
+async function saveRegulars(value, msg) {
+  const { error } = await sb.from('rihct_settings').upsert({ key: 'regulars', value, updated_at: new Date().toISOString() });
+  if (error) { toast('Could not save: ' + error.message); return; }
+  S.regulars = value; saveCache(); render(); if (msg) toast(msg);
 }
 function closeModal() { document.getElementById('modal').classList.remove('on'); }
 function askBach(fileName) {
@@ -485,7 +511,7 @@ document.addEventListener('click', async e => {
   if (e.target.closest('[data-stop]') || e.target.matches('input[type=checkbox]')) return;
   const meBtn = e.target.closest('[data-me]');
   if (meBtn) { L.me = meBtn.dataset.me; saveLocal(); render(); toast(`This phone will sign texts as ${L.me}.`); return; }
-  const el = e.target.closest('[data-tab],[data-open],[data-act],[data-cal],[data-month],[data-week]');
+  const el = e.target.closest('[data-tab],[data-open],[data-act],[data-cal],[data-month],[data-week],[data-reg]');
   if (!el) { if (e.target.id === 'modal') closeModal(); return; }
   const d = el.dataset;
   if (el.tagName === 'A') e.preventDefault();
@@ -506,6 +532,16 @@ document.addEventListener('click', async e => {
     const value = Object.fromEntries([...document.querySelectorAll('[data-tpl]')].map(t => [t.dataset.tpl, t.value]));
     const { error } = await sb.from('rihct_settings').upsert({ key: 'templates', value, updated_at: new Date().toISOString() });
     if (error) toast('Could not save: ' + error.message); else { S.templates = value; saveCache(); toast('Messages saved for both phones.'); }
+  }
+  else if (d.act === 'saveregs') {
+    const names = document.getElementById('regList').value.split('\n').map(regKey).filter(Boolean);
+    const value = Object.fromEntries(Object.entries(S.regulars || {}).filter(([, v]) => !v));
+    for (const n of names) value[n] = true;
+    await saveRegulars(value, 'Regulars saved for both phones.');
+  }
+  else if (d.reg) {
+    const b = allBookings(S.snapshots).find(x => bkKey(x) === d.reg);
+    if (b) { const now = !isRegular(b); await saveRegulars({ ...(S.regulars || {}), [regKey(b.name)]: now }, now ? `${firstName(b.name)} is now a regular ★` : `${firstName(b.name)} is no longer a regular.`); openBooking(d.reg); }
   }
   else if (d.act === 'signout') { await sb.auth.signOut(); S = { snapshots: {}, ticks: {}, changes: [], template: DEFAULT_TEMPLATE }; saveCache(); ui.tab = 'today'; }
   else if (d.act === 'recheck') boot();
