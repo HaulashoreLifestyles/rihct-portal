@@ -1,0 +1,515 @@
+// RIHCT Portal: screens, sign-in and syncing. Booking rules live in logic.js.
+const { createClient } = window.supabase; // vendor-supabase.js (supabase-js 2.120.0), kept locally so the app opens offline
+import {
+  BACHES, MONTHS, addDays, diffDays, toD, fromD, mondayOf, todayStr, normName, guestsOf, bkKey,
+  bookingsFromCSV, parseICS, allBookings, applySnapshot, tasksFor,
+} from './logic.js';
+
+const SUPABASE_URL = 'https://vszmctacjjcuzxhnylof.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_gB9l5bS9tDtW0ViuQDSx6g_gF6PVHof'; // public by design; data is protected by row level security
+const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
+
+const BACH_CLASS = { '78': 'c78', '114': 'c114', '52': 'c52' };
+const CACHE = 'rihct.cache.v2';
+const LOCAL = 'rihct.local.v2';
+const MONTHS_LONG = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const DAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const DEFAULT_TEMPLATE = "Kia ora {first}, looking forward to having you at Bach {bach} on {day}. Let us know if you have any questions before you arrive.";
+
+/* ---------- formatting ---------- */
+const pad = n => String(n).padStart(2, '0');
+const fmtLong = s => { const d = toD(s); return `${DAYS[d.getUTCDay()]}, ${pad(d.getUTCDate())} ${MONTHS_LONG[d.getUTCMonth()]}`; };
+const fmtShort = s => { const d = toD(s); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`; };
+const fmtDay = s => { const d = toD(s); return `${DAYS[d.getUTCDay()].slice(0, 3)} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`; };
+const fmtFull = s => { const d = toD(s); return `${pad(d.getUTCDate())} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`; };
+const fmtStamp = iso => { const d = new Date(iso); return `${d.getDate()} ${MONTHS[d.getMonth()]}, ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`; };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const icon = (id, cls = '') => `<svg class="i ${cls}"><use href="#i-${id}"/></svg>`;
+const firstName = n => String(n || '').trim().split(/\s+/)[0] || '';
+const bachList = arr => 'Bach ' + (arr.length === 1 ? arr[0] : arr.slice(0, -1).join(', ') + ' & ' + arr[arr.length - 1]);
+
+/* ---------- state ---------- */
+// S = shared data (from the database, cached on the device for offline use)
+// L = this device only (which changes you've seen, calendar file names)
+let S = readJSON(CACHE) || { snapshots: {}, ticks: {}, changes: [], template: DEFAULT_TEMPLATE, feeds: {} };
+let L = Object.assign({ seenChangeId: 0, icsMap: {} }, readJSON(LOCAL) || {});
+let session = null, member = null, online = false;
+const ui = { tab: 'today', calMode: null, monthAnchor: null, weekAnchor: null, auth: 'signin', busy: false };
+
+function readJSON(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }
+function writeJSON(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+const saveCache = () => writeJSON(CACHE, S);
+const saveLocal = () => writeJSON(LOCAL, L);
+
+/* ---------- database ---------- */
+const changeFromRow = r => ({ id: r.id, at: r.at, bach: r.bach, type: r.type, name: r.name, start: r.start_date, end: r.end_date, nights: r.nights, was: r.was, detail: r.detail, source: r.source });
+
+async function loadAll() {
+  const [snap, ticks, changes, settings] = await Promise.all([
+    sb.from('rihct_snapshots').select('bach,kind,at,bookings,coverage'),
+    sb.from('rihct_ticks').select('id,done_at').gte('id', addDays(todayStr(), -60)),
+    sb.from('rihct_changes').select('*').order('id', { ascending: false }).limit(300),
+    sb.from('rihct_settings').select('key,value'),
+  ]);
+  for (const r of [snap, ticks, changes, settings]) if (r.error) throw r.error;
+  const snaps = {};
+  for (const r of snap.data) (snaps[r.bach] ||= {})[r.kind] = { at: r.at, bookings: r.bookings, coverage: r.coverage };
+  S.snapshots = snaps;
+  S.ticks = Object.fromEntries(ticks.data.map(t => [t.id, t.done_at]));
+  S.changes = changes.data.map(changeFromRow);
+  const tpl = settings.data.find(x => x.key === 'template');
+  S.template = tpl ? tpl.value : DEFAULT_TEMPLATE;
+  if (!L.started) { L.started = true; L.seenChangeId = S.changes[0]?.id || 0; saveLocal(); } // first sign-in on this device: start fresh
+  S.loadedAt = new Date().toISOString();
+  online = true;
+  saveCache();
+}
+
+let reloadT;
+function subscribe() {
+  sb.channel('rihct')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'rihct_snapshots' }, queueReload)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'rihct_ticks' }, queueReload)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'rihct_changes' }, queueReload)
+    .subscribe();
+}
+function queueReload() { clearTimeout(reloadT); reloadT = setTimeout(async () => { try { await loadAll(); render(); } catch {} }, 600); }
+
+async function start() {
+  const { data } = await sb.auth.getSession();
+  session = data.session;
+  sb.auth.onAuthStateChange((_e, s) => { const was = !!session; session = s; if (!!s !== was) boot(); });
+  boot();
+}
+async function boot() {
+  if (!session) { member = null; render(); return; }
+  try {
+    const { data, error } = await sb.from('rihct_members').select('user_id').eq('user_id', session.user.id).maybeSingle();
+    if (error) throw error;
+    member = !!data;
+    if (member) { await loadAll(); subscribe(); }
+  } catch (e) {
+    online = false; member = member ?? (Object.keys(S.snapshots).length ? true : null); // offline: show the cached copy
+  }
+  render();
+}
+
+/* ---------- uploads ---------- */
+async function importFiles(files) {
+  if (!member) return toast('Sign in first.');
+  const msgs = []; let nChanges = 0, done = [];
+  for (const f of files) {
+    const text = await f.text();
+    try {
+      let bach, kind, bookings;
+      if (/\.ics$/i.test(f.name) || /BEGIN:VCALENDAR/.test(text.slice(0, 200))) {
+        const p = parseICS(text);
+        bach = L.icsMap[p.feedId] || guessBachForIcs(p.bookings) || await askBach(f.name);
+        if (!bach) continue;
+        L.icsMap[p.feedId] = bach; saveLocal();
+        kind = 'ics'; bookings = p.bookings;
+      } else {
+        const c = bookingsFromCSV(text);
+        bach = c.bach; kind = 'csv'; bookings = c.bookings;
+      }
+      const r = applySnapshot(S.snapshots, bach, kind, bookings);
+      const up = await sb.from('rihct_snapshots').upsert({ bach, kind, at: r.snap.at, bookings: r.snap.bookings, coverage: r.snap.coverage, updated_by: session.user.id });
+      if (up.error) throw up.error;
+      if (r.changes.length) {
+        const ins = await sb.from('rihct_changes').insert(r.changes.map(c => ({
+          at: c.at, bach: c.bach, type: c.type, name: c.name, start_date: c.start, end_date: c.end,
+          nights: c.nights, was: c.was ?? null, detail: c.detail ?? null, source: kind, created_by: session.user.id,
+        })));
+        if (ins.error) throw ins.error;
+      }
+      S.snapshots = r.snaps; nChanges += r.changes.length; done.push('Bach ' + bach);
+    } catch (e) { msgs.push(`${f.name}: ${e.message || e}`); }
+  }
+  try { await loadAll(); } catch {}
+  render();
+  let msg = done.length ? `Updated ${[...new Set(done)].join(', ')}. ${nChanges ? nChanges + ' change' + (nChanges > 1 ? 's' : '') + ' found.' : 'No changes.'}` : '';
+  toast((msg + ' ' + msgs.join(' ')).trim() || 'Nothing imported.');
+}
+function guessBachForIcs(list) {
+  let best = null, bestN = 0;
+  for (const bach of Object.keys(S.snapshots)) {
+    const csv = S.snapshots[bach].csv; if (!csv) continue;
+    const names = new Set(csv.bookings.filter(b => b.name).map(b => normName(b.name)));
+    const n = list.filter(b => b.name && names.has(normName(b.name))).length;
+    if (n > bestN) { best = bach; bestN = n; }
+  }
+  return bestN >= 3 ? best : null;
+}
+async function checkNow(btn) {
+  if (btn) { btn.disabled = true; btn.innerHTML = `${icon('turn')} Checking…`; }
+  try {
+    const { data, error } = await sb.functions.invoke('rihct-ical-sync', { body: { reason: 'app' } });
+    if (error) throw error;
+    if (data.skipped) toast('Checked a moment ago. Try again in a couple of minutes.');
+    else {
+      const n = data.results.reduce((a, r) => a + (r.changes?.length || 0), 0);
+      const bad = data.results.filter(r => !r.ok);
+      toast(bad.length ? `Couldn't read ${bad.map(r => 'Bach ' + r.bach).join(', ')}.` : n ? `${n} change${n > 1 ? 's' : ''} found.` : 'All up to date. No changes.');
+    }
+    await loadAll();
+  } catch (e) { toast('Check failed: ' + (e.message || e)); }
+  render();
+}
+
+/* ---------- SMS ---------- */
+function smsText(b) {
+  return (S.template || DEFAULT_TEMPLATE)
+    .replaceAll('{first}', firstName(b.name)).replaceAll('{name}', b.name)
+    .replaceAll('{bach}', b.bach).replaceAll('{day}', fmtLong(b.start).replace(',', ''))
+    .replaceAll('{date}', fmtFull(b.start)).replaceAll('{nights}', b.nights)
+    .replaceAll('{checkout}', fmtLong(b.end).replace(',', ''));
+}
+const smsHref = b => `sms:${b.phone}${/iPhone|iPad|Macintosh/.test(navigator.userAgent) ? '&' : '?'}body=${encodeURIComponent(smsText(b))}`;
+
+/* ---------- rendering ---------- */
+const TABS = [
+  { id: 'today', label: 'Today', icon: 'home' },
+  { id: 'calendar', label: 'Calendar', icon: 'cal' },
+  { id: 'todos', label: 'To-dos', icon: 'list' },
+  { id: 'changes', label: 'Changes', icon: 'hist' },
+];
+const unseenCount = () => S.changes.filter(c => c.id > (L.seenChangeId || 0)).length;
+function renderNav() {
+  const show = !!member;
+  document.getElementById('topnav').style.visibility = show ? '' : 'hidden';
+  document.getElementById('bottomnav').classList.toggle('hidden', !show);
+  document.getElementById('uploadBtn').classList.toggle('hidden', !show);
+  const n = unseenCount();
+  const b = t => t.id === 'changes' && n ? `<span class="badge">${n}</span>` : '';
+  document.getElementById('topnav').innerHTML = TABS.map(t => `<button data-tab="${t.id}" class="${ui.tab === t.id ? 'on' : ''}">${icon(t.icon)}${t.label}${b(t)}</button>`).join('');
+  document.getElementById('bottomnav').innerHTML = TABS.map(t => `<button data-tab="${t.id}" class="${ui.tab === t.id ? 'on' : ''}">${icon(t.icon)}<span>${t.label}</span>${b(t)}</button>`).join('');
+}
+function render() {
+  renderNav();
+  const m = document.getElementById('main');
+  if (!session && !(member && !online)) { m.innerHTML = renderSignIn(); return; }
+  if (member === false) { m.innerHTML = renderWaiting(); return; }
+  if (member == null) { m.innerHTML = `<div class="card"><p class="sub">Loading…</p></div>`; return; }
+  const B = allBookings(S.snapshots);
+  const offline = !online ? `<div class="banner">${icon('info')} Offline. Showing the copy saved on this phone${S.loadedAt ? ' from ' + fmtStamp(S.loadedAt) : ''}.</div>` : '';
+  if (!Object.keys(S.snapshots).length && ui.tab !== 'settings') { m.innerHTML = offline + renderWelcome(); return; }
+  m.innerHTML = offline + ({ today: renderToday, calendar: renderCalendar, todos: renderTodos, changes: renderChanges, settings: renderSettings }[ui.tab])(B);
+  if (ui.tab === 'changes' && S.changes.length) { L.seenChangeId = S.changes[0].id; saveLocal(); setTimeout(renderNav, 1500); }
+}
+
+function renderSignIn() {
+  const up = ui.auth === 'signup';
+  return `<div class="card auth"><h1>${up ? 'Create your account' : 'Sign in'}</h1>
+    <p class="sub">${up ? 'Use your own email. Once you have confirmed it, Quincy\'s account gives you access.' : 'Bookings, ticks and changes are shared between everyone signed in.'}</p>
+    <form id="authForm">
+      <label>Email<input type="email" name="email" autocomplete="email" required></label>
+      <label>Password<input type="password" name="password" autocomplete="${up ? 'new-password' : 'current-password'}" minlength="8" required></label>
+      <div class="btns"><button class="btn pri" type="submit">${up ? 'Create account' : 'Sign in'}</button></div>
+      <p class="sub" id="authMsg"></p>
+    </form>
+    <p class="sub">${up ? 'Already have an account?' : 'First time here?'} <a href="#" data-act="${up ? 'toSignin' : 'toSignup'}">${up ? 'Sign in' : 'Create an account'}</a>
+    ${up ? '' : ` · <a href="#" data-act="forgot">Forgot password</a>`}</p></div>`;
+}
+function renderWaiting() {
+  return `<div class="card"><h1>Almost there</h1><p>You're signed in as <b>${esc(session.user.email)}</b>, but this account hasn't been given access to the bookings yet.</p>
+    <p class="sub">Ask Quincy to add this email. Once added, pull down or reopen the app.</p>
+    <div class="btns"><button class="btn sec" data-act="recheck">Check again</button><button class="btn ghost" data-act="signout">Sign out</button></div></div>`;
+}
+function renderWelcome() {
+  return `<div class="card"><h1>Bach Bookings</h1>
+  <p>No bookings yet. Tap <b>Check now</b> to read the Holiday Houses calendars, then upload each bach's CSV to add phone numbers and guest counts.</p>
+  <div class="btns"><button class="btn pri" data-act="check">${icon('turn')} Check now</button><button class="btn sec" data-act="upload">${icon('up')} Upload CSV</button></div></div>`;
+}
+
+function taskHTML(t) {
+  const done = !!S.ticks[t.id];
+  const cb = `<input type="checkbox" data-tick="${esc(t.id)}" ${done ? 'checked' : ''} aria-label="Done">`;
+  if (t.kind === 'text') {
+    const b = t.b;
+    const ph = b.phone ? `<span class="phone">(${esc(b.phone)})</span>` : `<span class="warn">phone missing, upload a CSV</span>`;
+    const act = b.phone ? `<a class="act" href="${esc(smsHref(b))}" data-stop>${icon('send')}Text</a>` : '';
+    return `<div class="task text ${done ? 'done' : ''}">${cb}${icon('send')}<div class="txt" data-open="${esc(bkKey(b))}">Send text to <b>${esc(b.name)}</b> ${ph} checking-in to <b>Bach ${b.bach}</b></div>${act}</div>`;
+  }
+  const map = { clean: ['clean', 'spark', 'Clean'], turn: ['turn', 'turn', 'Turnover'], dbl: ['dbl', 'bolt', 'Double Turnover'] }[t.kind];
+  return `<div class="task ${map[0]} ${done ? 'done' : ''}">${cb}${icon(map[1])}<div class="txt">${map[2]}</div><span class="where">${bachList(t.baches)}</span></div>`;
+}
+function dayBlock(date, B, opts = {}) {
+  const ts = tasksFor(date, B);
+  if (!ts.length && !opts.showEmpty) return '';
+  const isToday = date === todayStr();
+  return `<div class="day ${isToday ? 'today' : ''}"><h3>${opts.title || fmtLong(date)}${isToday && !opts.title ? ' · Today' : ''}</h3>
+    ${ts.length ? ts.map(taskHTML).join('') : `<div class="empty">Nothing to do.</div>`}</div>`;
+}
+function statusHTML() {
+  const now = Date.now();
+  const lines = BACHES.filter(b => S.snapshots[b]).map(b => {
+    const s = S.snapshots[b];
+    const parts = ['ics', 'csv'].filter(k => s[k]).map(k => {
+      const age = (now - new Date(s[k].at)) / 86400000;
+      const stale = k === 'ics' ? age > 1.2 : age > 14;
+      return `<span class="${stale ? 'stale' : ''}">${k === 'csv' ? 'CSV' : 'Calendar'} ${fmtStamp(s[k].at)}</span>`;
+    });
+    return `<div><b>Bach ${b}</b> · ${parts.join(' · ')}</div>`;
+  });
+  return `<div class="status">${lines.join('')}</div>`;
+}
+
+function renderToday(B) {
+  const t = todayStr(), tm = addDays(t, 1);
+  const n = unseenCount();
+  const banner = n ? `<div class="banner">${icon('hist')} ${n} new change${n > 1 ? 's' : ''} since you last looked <button class="btn sec" data-tab="changes">View</button></div>` : '';
+  const cards = BACHES.map(bach => {
+    const b = B.find(x => x.bach === bach && x.start <= t && x.end > t);
+    if (!b) {
+      const next = B.find(x => x.bach === bach && x.start > t && !x.blocked);
+      return `<div class="tn vacant"><div class="b">Bach ${bach}</div><div class="n" style="color:var(--muted)">Empty tonight</div><div class="m">${next ? `Next: ${esc(next.name)}, ${fmtDay(next.start)}` : 'No upcoming bookings'}</div></div>`;
+    }
+    if (b.blocked) return `<div class="tn cblk" data-open="${esc(bkKey(b))}"><div class="b">Bach ${bach}</div><div class="n">Blocked</div><div class="m">until ${fmtDay(b.end)}</div></div>`;
+    const night = diffDays(b.start, t) + 1, g = guestsOf(b);
+    return `<div class="tn ${BACH_CLASS[bach]}" data-open="${esc(bkKey(b))}" style="cursor:pointer"><div class="b">Bach ${bach}</div><div class="n">${esc(b.name)}</div>
+      <div class="m">Night ${night} of ${b.nights}${g != null ? ` · ${g} guest${g === 1 ? '' : 's'}` : ''} · leaves ${fmtDay(b.end)}</div></div>`;
+  }).join('');
+  return `${banner}
+  <div class="card"><h1>${fmtLong(t)}</h1><div class="sub">Who's in tonight</div><div class="tonight">${cards}</div></div>
+  <div class="card"><h2>Today and tomorrow</h2>
+    ${dayBlock(t, B, { showEmpty: true, title: 'Today' })}
+    ${dayBlock(tm, B, { showEmpty: true, title: 'Tomorrow · ' + fmtLong(tm) })}
+  </div>
+  <div class="card"><div class="row"><h2>Data</h2><span class="spacer"></span><button class="btn sec" data-act="check">${icon('turn')} Check now</button><button class="btn ghost" data-tab="settings">${icon('gear')}</button></div>
+  <p class="sub" style="margin:6px 0 0">The calendars are checked automatically every morning at 6 am.</p>${statusHTML()}</div>`;
+}
+
+function weekSection(title, from, B, open) {
+  const days = [...Array(7)].map((_, i) => addDays(from, i));
+  const count = days.reduce((n, d) => n + tasksFor(d, B).length, 0);
+  const body = days.map(d => dayBlock(d, B)).join('') || `<div class="empty">No to-dos this week.</div>`;
+  return `<details class="card week" ${open ? 'open' : ''}><summary><h2>${title}</h2><span class="sub">(${count} task${count === 1 ? '' : 's'})</span>${icon('down', 'chev')}</summary>${body}</details>`;
+}
+function renderTodos(B) {
+  const m = mondayOf(todayStr());
+  return weekSection("This week's To-dos", m, B, true) + weekSection("Next week's To-dos", addDays(m, 7), B, false) + weekSection('Week after', addDays(m, 14), B, false);
+}
+
+function calMode() { return ui.calMode || (window.innerWidth >= 820 ? 'month' : 'week'); }
+function dayFlag(date, B) { const t = tasksFor(date, B); return t.some(x => x.kind === 'dbl') ? 'dbl' : t.some(x => x.kind === 'turn') ? 'turn' : null; }
+function renderCalendar(B) {
+  const mode = calMode();
+  const seg = `<div class="seg"><button data-cal="week" class="${mode === 'week' ? 'on' : ''}">Week</button><button data-cal="month" class="${mode === 'month' ? 'on' : ''}">Month</button></div>`;
+  const legend = `<div class="legend">${BACHES.map(b => `<span><i class="${BACH_CLASS[b]}"></i>Bach ${b}</span>`).join('')}<span><i class="cblk"></i>Blocked</span><span style="color:var(--dbl-ink)">${icon('bolt')} Double turnover</span><span style="color:var(--turn-ink)">${icon('turn')} Turnover</span></div>`;
+  return `<div class="card">${mode === 'month' ? renderMonth(B, seg) : renderWeek(B, seg)}${legend}</div>`;
+}
+function renderMonth(B, seg) {
+  const t = todayStr();
+  const anchor = ui.monthAnchor || t.slice(0, 7) + '-01';
+  const d0 = toD(anchor);
+  let w = mondayOf(anchor);
+  const monthEnd = addDays(fromD(new Date(Date.UTC(d0.getUTCFullYear(), d0.getUTCMonth() + 1, 1))), -1);
+  let html = `<div class="calhead"><button class="iconbtn" data-month="-1" aria-label="Previous month">${icon('l')}</button><h2>${MONTHS_LONG[d0.getUTCMonth()]} ${d0.getUTCFullYear()}</h2><button class="iconbtn" data-month="1" aria-label="Next month">${icon('r')}</button></div>
+  <div class="row" style="justify-content:center;margin-bottom:10px">${seg}<button class="btn sec" data-month="0" style="padding:6px 14px;font-size:14px">Today</button></div>
+  <div class="dow">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(x => `<div>${x}</div>`).join('')}</div>`;
+  while (w <= monthEnd) {
+    const days = [...Array(7)].map((_, i) => addDays(w, i));
+    const cells = days.map((d, i) => {
+      const f = dayFlag(d, B);
+      const cls = ['dc', d.slice(0, 7) !== anchor.slice(0, 7) ? 'other' : '', d === t ? 'today' : '', f === 'dbl' ? 'dbl' : ''].join(' ');
+      const flag = f === 'dbl' ? `<span class="flag">${icon('bolt')}</span>` : f === 'turn' ? `<span class="flag t">${icon('turn')}</span>` : '';
+      return `<div class="${cls}" style="grid-column:${i * 2 + 1}/span 2"><span class="dn">${toD(d).getUTCDate()}</span>${flag}</div>`;
+    }).join('');
+    const wEnd = addDays(w, 7);
+    const bars = B.filter(b => b.start < wEnd && b.end > w).map(b => {
+      const s = diffDays(w, b.start), e = diffDays(w, b.end);
+      const c1 = s < 0 ? 1 : s * 2 + 2, c2 = e > 7 ? 15 : e * 2 + 2;
+      const lane = BACHES.indexOf(b.bach);
+      if (c2 <= c1 || lane < 0) return '';
+      const g = guestsOf(b);
+      const label = b.blocked ? `Bach ${b.bach} - Blocked` : `Bach ${b.bach} - ${esc(b.name)}`;
+      const cls = ['bar', b.blocked ? 'cblk' : BACH_CLASS[b.bach], b.end <= t ? 'past' : '', s < 0 ? 'cl' : '', e > 7 ? 'cr' : ''].join(' ');
+      return `<div class="${cls}" style="grid-column:${c1}/${c2};grid-row:${lane + 2}" data-open="${esc(bkKey(b))}" title="${esc(label)}"><span class="nm">${label}</span>${g != null && !b.blocked ? `<span class="g">(${g})</span>` : ''}</div>`;
+    }).join('');
+    html += `<div class="wk">${cells}${bars}</div>`;
+    w = wEnd;
+  }
+  return html;
+}
+function renderWeek(B, seg) {
+  const t = todayStr();
+  const w = ui.weekAnchor || mondayOf(t);
+  const days = [...Array(7)].map((_, i) => addDays(w, i));
+  let html = `<div class="calhead"><button class="iconbtn" data-week="-1" aria-label="Previous week">${icon('l')}</button><h2>${fmtShort(days[0])} – ${fmtShort(days[6])}</h2><button class="iconbtn" data-week="1" aria-label="Next week">${icon('r')}</button></div>
+  <div class="row" style="justify-content:center;margin-bottom:12px">${seg}<button class="btn sec" data-week="0" style="padding:6px 14px;font-size:14px">Today</button></div>
+  <div class="wv"><div></div>${BACHES.map(b => `<div class="hd ${BACH_CLASS[b]}">Bach ${b}</div>`).join('')}`;
+  for (const d of days) {
+    const f = dayFlag(d, B), dd = toD(d);
+    html += `<div class="wvrow ${d === t ? 'today' : ''}"><div class="dl ${d === t ? 'today' : ''}"><span class="d1">${DAYS[dd.getUTCDay()].slice(0, 3)}</span><span class="d2">${dd.getUTCDate()}</span>${f === 'dbl' ? `<span class="fl">${icon('bolt')} Double</span>` : f === 'turn' ? `<span class="fl t">${icon('turn')} Turn</span>` : ''}</div>`;
+    for (const bach of BACHES) {
+      const out = B.find(b => b.bach === bach && b.end === d && !b.blocked);
+      const stay = B.find(b => b.bach === bach && b.start <= d && b.end > d);
+      let inner = '';
+      if (out) inner += `<div class="out" data-open="${esc(bkKey(out))}">← out: ${esc(out.name)}</div>`;
+      if (stay) {
+        const isIn = stay.start === d, g = guestsOf(stay);
+        inner += `<div class="stay ${stay.blocked ? 'cblk' : BACH_CLASS[bach]} ${isIn ? '' : 'cont'}" data-open="${esc(bkKey(stay))}">
+          ${isIn && !stay.blocked ? `<span class="tag">→ in · ${stay.nights}n${g != null ? ` · ${g}p` : ''}</span>` : ''}
+          <span class="nm">${stay.blocked ? 'Blocked' : esc(stay.name)}</span></div>`;
+      }
+      html += `<div class="wc ${f === 'dbl' ? 'dblday' : ''}">${inner}</div>`;
+    }
+    html += `</div>`;
+  }
+  return html + `</div>`;
+}
+
+function renderChanges() {
+  if (!S.changes.length) return `<div class="card"><h1>What's changed</h1><p class="sub">Nothing yet. Every morning at 6 am, and whenever a CSV is uploaded, new bookings, cancellations and date changes are listed here.</p></div>`;
+  const seen = L.seenChangeId || 0;
+  const rows = S.changes.map(c => {
+    const label = { new: 'NEW', cancelled: 'CANCELLED', moved: 'MOVED', updated: 'UPDATED' }[c.type];
+    let what = `Bach ${c.bach}, ${esc(c.name)}, ${fmtShort(c.start)} to ${fmtShort(c.end)}`;
+    if (c.type === 'moved' && c.was) what = `Bach ${c.bach}, ${esc(c.name)}, was ${fmtShort(c.was.start)} to ${fmtShort(c.was.end)}, now ${fmtShort(c.start)} to ${fmtShort(c.end)}`;
+    if (c.type === 'updated') what += `: ${esc(c.detail)}`;
+    return `<div class="chg ${c.id > seen ? 'unseen' : ''}"><span class="ty ${c.type}">${label}</span><div><div>${what}</div><div class="w">Found ${fmtStamp(c.at)} · from ${c.source === 'csv' ? 'CSV upload' : 'daily calendar check'}</div></div></div>`;
+  }).join('');
+  return `<div class="card"><h1>What's changed</h1><div class="sub">Newest first. Only stays that haven't finished yet are compared.</div><div style="margin-top:8px">${rows}</div></div>`;
+}
+
+function renderSettings() {
+  return `<div class="card"><h1>Settings</h1>
+    <h2 style="margin-top:14px">Update bookings</h2>
+    <p class="sub">The calendars are read automatically at 6 am. Upload each bach's CSV from Holiday Houses to add phone numbers and guest counts. You can pick several files at once.</p>
+    <div class="btns"><button class="btn pri" data-act="upload">${icon('up')} Upload CSV</button><button class="btn sec" data-act="check">${icon('turn')} Check calendars now</button></div>
+    <div class="drop" id="drop">or drop files here</div>
+    ${statusHTML()}
+  </div>
+  <div class="card"><h2>Check-in text message</h2>
+    <p class="sub">Used by the Text button, on both phones. You can use {first}, {name}, {bach}, {day}, {date}, {nights} and {checkout}.</p>
+    <textarea id="tpl">${esc(S.template)}</textarea>
+    <div class="btns"><button class="btn pri" data-act="savetpl">Save message</button><button class="btn ghost" data-act="resettpl">Reset</button></div>
+  </div>
+  <div class="card"><h2>Account</h2><p class="sub">Signed in as ${esc(session?.user?.email || '')}</p>
+    <button class="btn ghost" data-act="signout">Sign out</button></div>`;
+}
+
+function openBooking(key) {
+  const b = allBookings(S.snapshots).find(x => bkKey(x) === key);
+  if (!b) return;
+  const g = guestsOf(b);
+  const kv = (ic, k, v) => `<div class="kv">${icon(ic)}<div><div class="k">${k}</div><div class="v">${v || '<span class="sub">–</span>'}</div></div></div>`;
+  document.getElementById('sheet').innerHTML = `
+    <div class="sh">${icon('bed')}<h2>Booking Details</h2><button class="iconbtn" data-act="close" aria-label="Close">${icon('x')}</button></div>
+    <div class="bd">
+      <div class="hero ${b.blocked ? 'cblk' : BACH_CLASS[b.bach]}" style="border:0"><div class="t">${esc(b.houseName || 'Bach ' + b.bach)}</div>
+        <div class="s" style="color:var(--ink)">${fmtFull(b.start)} → ${fmtFull(b.end)} (${b.nights} night${b.nights > 1 ? 's' : ''})</div></div>
+      ${b.blocked ? `<p class="sub" style="margin-top:16px">These dates are blocked on Holiday Houses.</p>` : `
+      <div class="grid2">
+        ${kv('user', 'Guest Name', esc(b.name))}
+        ${kv('users', 'Guests', g != null ? `${g} (Adults: ${b.adults || 0}, Children: ${b.children || 0})` : '')}
+        ${kv('mail', 'Email', b.email ? `<a href="mailto:${esc(b.email)}">${esc(b.email)}</a>` : '')}
+        ${kv('phone', 'Phone', b.phone ? `<a href="tel:${esc(b.phone)}">${esc(b.phoneRaw || b.phone)}</a>` : '')}
+        ${kv('date', 'Enquiry Date', esc(b.enquiry))}
+        ${kv('info', 'House ID', esc(b.houseId))}
+      </div>
+      ${b.phone ? `<div class="btns"><a class="btn pri" href="${esc(smsHref(b))}">${icon('send')} Text</a><a class="btn sec" href="tel:${esc(b.phone)}">${icon('phone')} Call</a></div>` : `<p class="warn">No phone number yet. Upload this bach's CSV to add it.</p>`}`}
+      ${b.notes ? `<div class="notes" style="margin-top:18px"><div class="kv">${icon('info')}<div><div class="k">Notes</div><div class="v" style="font-size:15px">${esc(b.notes)}</div></div></div></div>` : ''}
+    </div>`;
+  document.getElementById('modal').classList.add('on');
+}
+function closeModal() { document.getElementById('modal').classList.remove('on'); }
+function askBach(fileName) {
+  return new Promise(resolve => {
+    const sheet = document.getElementById('sheet');
+    sheet.innerHTML = `<div class="sh"><h2>Which bach is this calendar?</h2></div>
+      <div class="bd"><p class="sub">${esc(fileName)} doesn't say which bach it belongs to.</p>
+      <div class="btns">${BACHES.map(b => `<button class="btn pri" data-pick="${b}">Bach ${b}</button>`).join('')}<button class="btn ghost" data-pick="">Skip</button></div></div>`;
+    document.getElementById('modal').classList.add('on');
+    const h = e => { const p = e.target.closest('[data-pick]'); if (!p) return; sheet.removeEventListener('click', h); closeModal(); resolve(p.dataset.pick || null); };
+    sheet.addEventListener('click', h);
+  });
+}
+let toastT;
+function toast(msg) { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 4500); }
+
+/* ---------- events ---------- */
+document.addEventListener('click', async e => {
+  if (e.target.closest('[data-stop]') || e.target.matches('input[type=checkbox]')) return;
+  const el = e.target.closest('[data-tab],[data-open],[data-act],[data-cal],[data-month],[data-week]');
+  if (!el) { if (e.target.id === 'modal') closeModal(); return; }
+  const d = el.dataset;
+  if (el.tagName === 'A') e.preventDefault();
+  if (d.tab) { ui.tab = d.tab; closeModal(); render(); window.scrollTo(0, 0); }
+  else if (d.open) openBooking(d.open);
+  else if (d.cal) { ui.calMode = d.cal; render(); }
+  else if (d.month !== undefined) {
+    const n = +d.month, t = todayStr();
+    if (!n) ui.monthAnchor = t.slice(0, 7) + '-01';
+    else { const a = toD(ui.monthAnchor || t.slice(0, 7) + '-01'); a.setUTCMonth(a.getUTCMonth() + n); ui.monthAnchor = fromD(a); }
+    render();
+  }
+  else if (d.week !== undefined) { const n = +d.week; ui.weekAnchor = n ? addDays(ui.weekAnchor || mondayOf(todayStr()), 7 * n) : null; render(); }
+  else if (d.act === 'upload') document.getElementById('file').click();
+  else if (d.act === 'check') checkNow(el);
+  else if (d.act === 'close') closeModal();
+  else if (d.act === 'savetpl') {
+    const value = document.getElementById('tpl').value;
+    const { error } = await sb.from('rihct_settings').upsert({ key: 'template', value, updated_at: new Date().toISOString() });
+    if (error) toast('Could not save: ' + error.message); else { S.template = value; saveCache(); toast('Message saved for both phones.'); }
+  }
+  else if (d.act === 'resettpl') { document.getElementById('tpl').value = DEFAULT_TEMPLATE; }
+  else if (d.act === 'signout') { await sb.auth.signOut(); S = { snapshots: {}, ticks: {}, changes: [], template: DEFAULT_TEMPLATE }; saveCache(); ui.tab = 'today'; }
+  else if (d.act === 'recheck') boot();
+  else if (d.act === 'toSignup') { ui.auth = 'signup'; render(); }
+  else if (d.act === 'toSignin') { ui.auth = 'signin'; render(); }
+  else if (d.act === 'forgot') {
+    const email = document.querySelector('#authForm [name=email]').value.trim();
+    if (!email) return (document.getElementById('authMsg').textContent = 'Type your email above first.');
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+    document.getElementById('authMsg').textContent = error ? error.message : 'Check your email for a reset link.';
+  }
+});
+document.addEventListener('submit', async e => {
+  if (e.target.id !== 'authForm') return;
+  e.preventDefault();
+  const f = new FormData(e.target), email = f.get('email').trim(), password = f.get('password');
+  const msg = document.getElementById('authMsg');
+  msg.textContent = '…';
+  if (ui.auth === 'signup') {
+    const { data, error } = await sb.auth.signUp({ email, password, options: { emailRedirectTo: location.origin + location.pathname } });
+    msg.textContent = error ? error.message : data.session ? '' : 'Check your email and tap the confirmation link, then come back and sign in.';
+  } else {
+    const { error } = await sb.auth.signInWithPassword({ email, password });
+    msg.textContent = error ? (error.message === 'Email not confirmed' ? 'Please tap the confirmation link in your email first.' : error.message) : '';
+  }
+});
+document.addEventListener('change', async e => {
+  if (!e.target.matches('[data-tick]')) return;
+  const id = e.target.dataset.tick, on = e.target.checked;
+  e.target.closest('.task').classList.toggle('done', on);
+  if (on) S.ticks[id] = new Date().toISOString(); else delete S.ticks[id];
+  saveCache();
+  const r = on ? await sb.from('rihct_ticks').upsert({ id, done_by: session?.user?.id }) : await sb.from('rihct_ticks').delete().eq('id', id);
+  if (r.error) toast('Not saved (offline?). It will show on this phone only.');
+});
+document.getElementById('uploadBtn').addEventListener('click', () => document.getElementById('file').click());
+document.getElementById('file').addEventListener('change', e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) importFiles(f); });
+document.addEventListener('dragover', e => { e.preventDefault(); document.getElementById('drop')?.classList.add('over'); });
+document.addEventListener('dragleave', () => document.getElementById('drop')?.classList.remove('over'));
+document.addEventListener('drop', e => { e.preventDefault(); document.getElementById('drop')?.classList.remove('over'); const f = [...(e.dataTransfer?.files || [])]; if (f.length) importFiles(f); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+let lastW = window.innerWidth;
+window.addEventListener('resize', () => { if ((lastW >= 820) !== (window.innerWidth >= 820) && !ui.calMode && ui.tab === 'calendar') render(); lastW = window.innerWidth; });
+let sx = null, sy = null;
+document.addEventListener('touchstart', e => { if (ui.tab !== 'calendar') return; sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
+document.addEventListener('touchend', e => {
+  if (sx == null) return;
+  const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy; sx = null;
+  if (Math.abs(dx) < 60 || Math.abs(dy) > Math.abs(dx)) return;
+  const dir = dx < 0 ? 1 : -1;
+  if (calMode() === 'week') ui.weekAnchor = addDays(ui.weekAnchor || mondayOf(todayStr()), 7 * dir);
+  else { const a = toD(ui.monthAnchor || todayStr().slice(0, 7) + '-01'); a.setUTCMonth(a.getUTCMonth() + dir); ui.monthAnchor = fromD(a); }
+  render();
+}, { passive: true });
+// coming back to the app: refresh
+document.addEventListener('visibilitychange', () => { if (!document.hidden && member) queueReload(); });
+
+render();
+start();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
