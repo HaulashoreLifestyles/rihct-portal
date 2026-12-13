@@ -67,6 +67,8 @@ async function loadAll() {
   S.template = tpl ? tpl.value : DEFAULT_TEMPLATE;
   const tpls = settings.data.find(x => x.key === 'templates');
   S.templates = tpls ? tpls.value : {};
+  const phs = settings.data.find(x => x.key === 'phones');
+  S.phones = phs ? phs.value : {};
   const regs = settings.data.find(x => x.key === 'regulars');
   S.regulars = regs ? regs.value : {};
   if (!L.started) { L.started = true; L.seenChangeId = S.changes[0]?.id || 0; saveLocal(); } // first sign-in on this device: start fresh
@@ -75,6 +77,12 @@ async function loadAll() {
   saveCache();
 }
 
+// phone numbers typed into the app for guests whose CSV row has none
+const phoneKey = b => `${b.bach}|${b.start}|${regKey(b.name)}`;
+function bookingsNow() {
+  const P = S.phones || {};
+  return allBookings(S.snapshots).map(b => !b.phone && P[phoneKey(b)] ? { ...b, phone: P[phoneKey(b)], phoneRaw: P[phoneKey(b)], phoneManual: true } : b);
+}
 async function loadPeople() {
   const [m, r, c] = await Promise.all([
     sb.from('rihct_members').select('user_id,role,display_name,email,added_at').order('added_at'),
@@ -257,6 +265,7 @@ function smsText(b, kind = isRegular(b) ? 'regular' : 'checkin') {
     .replaceAll('{date}', fmtFull(b.start)).replaceAll('{nights}', b.nights)
     .replaceAll('{checkout}', fmtLong(b.end).replace(',', ''));
 }
+const mailHref = (b, kind) => `mailto:${b.email}?subject=${encodeURIComponent(`Your stay at ${b.baches?.length > 1 ? 'Baches' : 'Bach'} ${bachWords(b)}, Rangitoto`)}&body=${encodeURIComponent(smsText(b, kind))}`;
 const smsHref = (b, kind) => `sms:${b.phone}${/iPhone|iPad|Macintosh/.test(navigator.userAgent) ? '&' : '?'}body=${encodeURIComponent(smsText(b, kind))}`;
 
 /* ---------- rendering ---------- */
@@ -285,7 +294,7 @@ function render() {
   if (member === false) { m.innerHTML = renderWaiting(); return; }
   if (member == null) { m.innerHTML = `<div class="card"><p class="sub">Loading…</p></div>`; return; }
   if (!isOwner() && !coverNow() && ui.tab !== 'settings') { m.innerHTML = renderNotCovering(); return; }
-  const B = allBookings(S.snapshots);
+  const B = bookingsNow();
   const offline = !online ? `<div class="banner">${icon('info')} Offline. Showing the copy saved on this phone${S.loadedAt ? ' from ' + fmtStamp(S.loadedAt) : ''}.</div>` : '';
   if (!Object.keys(S.snapshots).length && ui.tab !== 'settings') { m.innerHTML = offline + renderWelcome(); return; }
   m.innerHTML = offline + ({ today: renderToday, calendar: renderCalendar, todos: renderTodos, changes: renderChanges, settings: renderSettings }[ui.tab])(B);
@@ -330,9 +339,10 @@ function taskHTML(t) {
   const cb = `<input type="checkbox" data-tick="${esc(t.id)}" ${done ? 'checked' : ''} aria-label="Done">`;
   if (t.kind === 'text') {
     const b = t.b;
-    const ph = b.phone ? `<span class="phone">(${esc(b.phone)})</span>` : `<span class="warn">phone missing, upload a CSV</span>`;
+    const ph = b.phone ? `<span class="phone">(${esc(b.phone)})</span>` : `<span class="warn">${b.email ? 'no phone, can email' : 'no phone or email'}</span>`;
     const reg = isRegular(b);
-    const act = b.phone ? `<a class="act" href="${esc(smsHref(b))}" data-stop>${icon('send')}${reg ? 'Welcome' : 'Text'}</a>` : '';
+    const act = b.phone ? `<a class="act" href="${esc(smsHref(b))}" data-stop>${icon('send')}${reg ? 'Welcome' : 'Text'}</a>`
+      : b.email ? `<a class="act" href="${esc(mailHref(b))}" data-stop>${icon('mail')}Email</a>` : '';
     return `<div class="task text ${done ? 'done' : ''}">${cb}${icon('send')}<div class="txt" data-open="${esc(bkKey(b))}">Send ${reg ? 'welcome-back ' : ''}text to <b>${esc(b.name)}</b>${reg ? ' <span class="star" title="Regular">★</span>' : ''} ${ph} checking-in to <b>${b.baches?.length > 1 ? 'Baches' : 'Bach'} ${bachWords(b)}</b></div>${act}</div>`;
   }
   const map = { clean: ['clean', 'spark', 'Clean'], turn: ['turn', 'turn', 'Turnover'], dbl: ['dbl', 'bolt', 'Double Turnover'] }[t.kind];
@@ -560,7 +570,7 @@ function renderSettings() {
 }
 
 function openBooking(key) {
-  const all = allBookings(S.snapshots);
+  const all = bookingsNow();
   let b = all.find(x => bkKey(x) === key);
   if (!b) return;
   const sib = b.blocked ? [] : all.filter(x => !x.blocked && x !== b && x.start === b.start && regKey(x.name) && regKey(x.name) === regKey(b.name));
@@ -581,7 +591,11 @@ function openBooking(key) {
         ${kv('date', 'Enquiry Date', esc(b.enquiry))}
         ${kv('info', 'House ID', esc(b.houseId))}
       </div>
-      ${b.phone ? `<div class="btns"><a class="btn ${isRegular(b) ? 'sec' : 'pri'}" href="${esc(smsHref(b, 'checkin'))}">${icon('send')} Check-in text</a><a class="btn ${isRegular(b) ? 'pri' : 'sec'}" href="${esc(smsHref(b, 'regular'))}">${icon('send')} Welcome-back text</a><a class="btn sec" href="tel:${esc(b.phone)}">${icon('phone')} Call</a></div>` : `<p class="warn">No phone number yet. Upload this bach's CSV to add it.</p>`}
+      ${b.phone ? `<div class="btns"><a class="btn ${isRegular(b) ? 'sec' : 'pri'}" href="${esc(smsHref(b, 'checkin'))}">${icon('send')} Check-in text</a><a class="btn ${isRegular(b) ? 'pri' : 'sec'}" href="${esc(smsHref(b, 'regular'))}">${icon('send')} Welcome-back text</a><a class="btn sec" href="tel:${esc(b.phone)}">${icon('phone')} Call</a></div>` : (isOwner() ? `<p class="warn">No phone number in the Holiday Houses export. If you have it, add it here:</p>
+        <div class="coveradd"><label>Phone<input type="tel" id="manualPhone" placeholder="021 123 4567" inputmode="tel"></label><button class="btn pri" data-addphone="${esc(key)}">Save number</button></div>`
+        : `<p class="warn">No phone number for this guest yet.</p>`)}
+      ${b.email ? `<div class="btns"><a class="btn sec" href="${esc(mailHref(b, 'checkin'))}">${icon('mail')} Email check-in text</a><a class="btn sec" href="${esc(mailHref(b, 'regular'))}">${icon('mail')} Email welcome-back text</a></div>` : ''}
+      ${b.phoneManual && isOwner() ? `<p class="sub">Phone number added by hand. <a href="#" data-addphone="${esc(key)}" data-clear="1">Remove it</a></p>` : ''}
       ${!isOwner() ? '' : `<div class="btns"><button class="btn ghost" data-reg="${esc(key)}">${isRegular(b) ? '☆ Not a regular' : '★ Mark as a regular'}</button></div>`}`}
       ${b.notes ? `<div class="notes" style="margin-top:18px"><div class="kv">${icon('info')}<div><div class="k">Notes</div><div class="v" style="font-size:15px">${esc(b.notes)}</div></div></div></div>` : ''}
     </div>`;
@@ -611,6 +625,18 @@ async function peopleAction(el) {
   if (r?.error) toast('Could not save: ' + r.error.message);
   await loadPeople(); render();
 }
+async function savePhone(key, clear) {
+  const b = bookingsNow().find(x => bkKey(x) === key); if (!b) return;
+  const raw = clear ? '' : (document.getElementById('manualPhone')?.value || '').trim();
+  const num = raw.replace(/[^\d+]/g, '');
+  if (!clear && num.replace(/\D/g, '').length < 7) { toast('That phone number looks too short.'); return; }
+  const value = { ...(S.phones || {}) };
+  if (clear) delete value[phoneKey(b)]; else value[phoneKey(b)] = num;
+  const { error } = await sb.from('rihct_settings').upsert({ key: 'phones', value, updated_at: new Date().toISOString() });
+  if (error) { toast('Could not save: ' + error.message); return; }
+  S.phones = value; saveCache(); render(); openBooking(key);
+  toast(clear ? 'Phone number removed.' : `Saved. ${firstName(b.name)} can now be texted from both phones.`);
+}
 async function saveRegulars(value, msg) {
   const { error } = await sb.from('rihct_settings').upsert({ key: 'regulars', value, updated_at: new Date().toISOString() });
   if (error) { toast('Could not save: ' + error.message); return; }
@@ -636,6 +662,8 @@ document.addEventListener('click', async e => {
   if (e.target.closest('[data-stop]') || e.target.matches('input[type=checkbox]')) return;
   const meBtn = e.target.closest('[data-me]');
   if (meBtn) { L.me = meBtn.dataset.me; saveLocal(); render(); toast(`This phone will sign texts as ${L.me}.`); return; }
+  const ap = e.target.closest('[data-addphone]');
+  if (ap && isOwner()) { e.preventDefault(); await savePhone(ap.dataset.addphone, !!ap.dataset.clear); return; }
   const pb = e.target.closest('[data-approve],[data-decline],[data-addcover],[data-uncover],[data-rmhelper]');
   if (pb && isOwner()) { await peopleAction(pb); return; }
   const el = e.target.closest('[data-tab],[data-open],[data-act],[data-cal],[data-month],[data-week],[data-reg]');
@@ -673,7 +701,7 @@ document.addEventListener('click', async e => {
     await saveRegulars(value, 'Regulars saved for both phones.');
   }
   else if (d.reg) {
-    const b = allBookings(S.snapshots).find(x => bkKey(x) === d.reg);
+    const b = bookingsNow().find(x => bkKey(x) === d.reg);
     if (b) { const now = !isRegular(b); await saveRegulars({ ...(S.regulars || {}), [regKey(b.name)]: now }, now ? `${firstName(b.name)} is now a regular ★` : `${firstName(b.name)} is no longer a regular.`); openBooking(d.reg); }
   }
   else if (d.act === 'signout') { await sb.auth.signOut(); role = 'owner'; cover = []; delete L.role; delete L.cover; saveLocal(); S = { snapshots: {}, ticks: {}, changes: [], template: DEFAULT_TEMPLATE }; saveCache(); ui.tab = 'today'; }
