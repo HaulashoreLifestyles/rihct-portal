@@ -116,10 +116,11 @@ export function parseICS(text) {
 export function mkBooking(b, source) {
   b.end = addDays(b.start, b.nights);
   const nm = normName(b.name);
-  // "Empty night" = owner gap-filler blocks: hidden everywhere
-  b.hidden = /^empty night/.test(nm) || (!nm && /^\s*empty night/i.test(b.notes || ''));
-  if (b.hidden) b.name = '';
-  b.blocked = !b.hidden && !nm;
+  // "Empty night" = dates the booking coordinator has deliberately blocked out: shown as Blocked, no to-dos
+  const emptyNight = /^empty night/.test(nm) || (!nm && /^\s*empty night/i.test(b.notes || ''));
+  if (emptyNight) { b.name = ''; b.notes = b.notes || 'Empty night'; }
+  b.hidden = false;
+  b.blocked = !normName(b.name);
   b.source = source;
   return b;
 }
@@ -139,12 +140,15 @@ export function combineBach(bach, snaps) {
   const s = snaps[bach]; if (!s) return [];
   const have = ['csv', 'ics'].filter(k => s[k]);
   if (!have.length) return [];
-  if (have.length === 1) return s[have[0]].bookings.map(b => ({ ...b, bach }));
+  // copies saved before Dec 2026 marked coordinator blocks as hidden: show them as blocked
+  const fix = b => b.hidden ? { ...b, hidden: false, blocked: true } : b;
+  if (have.length === 1) return s[have[0]].bookings.map(b => ({ ...fix(b), bach }));
   // the newer copy decides which bookings exist; the other fills in details
   const [pk, sk] = s.ics.at >= s.csv.at ? ['ics', 'csv'] : ['csv', 'ics'];
   const P = s[pk], Q = s[sk];
   const cov = P.coverage || coverage(P.bookings);
-  const out = P.bookings.map(b => {
+  const out = P.bookings.map(b0 => {
+    const b = fix(b0);
     const m = Q.bookings.find(x => x.start === b.start && sameGuest(x, b));
     const r = { ...b, bach };
     if (m) {
@@ -155,7 +159,7 @@ export function combineBach(bach, snaps) {
     return r;
   });
   // keep the other copy's bookings outside the newer copy's date range (e.g. past stays from a CSV)
-  if (cov) for (const b of Q.bookings) if (b.start < cov[0] || b.start > cov[1]) out.push({ ...b, bach });
+  if (cov) for (const b of Q.bookings) if (b.start < cov[0] || b.start > cov[1]) out.push({ ...fix(b), bach });
   return out;
 }
 export function allBookings(snaps) {

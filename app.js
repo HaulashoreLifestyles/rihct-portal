@@ -323,8 +323,9 @@ function renderMonth(B, seg) {
       if (c2 <= c1 || lane < 0) return '';
       const g = guestsOf(b);
       const label = b.blocked ? `Bach ${b.bach} - Blocked` : `Bach ${b.bach} - ${esc(b.name)}`;
-      const cls = ['bar', b.blocked ? 'cblk' : BACH_CLASS[b.bach], b.end <= t ? 'past' : '', s < 0 ? 'cl' : '', e > 7 ? 'cr' : ''].join(' ');
-      return `<div class="${cls}" style="grid-column:${c1}/${c2};grid-row:${lane + 2}" data-open="${esc(bkKey(b))}" title="${esc(label)}"><span class="nm">${label}</span>${g != null && !b.blocked ? `<span class="g">(${g})</span>` : ''}</div>`;
+      const cls = ['bar', b.blocked ? 'cblk' : BACH_CLASS[b.bach], b.end <= t ? 'past' : '', s < 0 ? 'cl' : '', e > 7 ? 'cr' : '', e <= 7 ? 'out' : ''].join(' ');
+      // the last half-day of the bar is the check-out morning: shaded darker
+      return `<div class="${cls}" style="grid-column:${c1}/${c2};grid-row:${lane + 2};--n:${c2 - c1}" data-open="${esc(bkKey(b))}" title="${esc(label)}"><span class="nm">${label}</span>${g != null && !b.blocked ? `<span class="g">(${g})</span>` : ''}</div>`;
     }).join('');
     html += `<div class="wk">${cells}${bars}</div>`;
     w = wEnd;
@@ -345,7 +346,7 @@ function renderWeek(B, seg) {
       const out = B.find(b => b.bach === bach && b.end === d && !b.blocked);
       const stay = B.find(b => b.bach === bach && b.start <= d && b.end > d);
       let inner = '';
-      if (out) inner += `<div class="out" data-open="${esc(bkKey(out))}">← out: ${esc(out.name)}</div>`;
+      if (out) inner += `<div class="out ${BACH_CLASS[bach]}" data-open="${esc(bkKey(out))}">← out: ${esc(out.name)}</div>`;
       if (stay) {
         const isIn = stay.start === d, g = guestsOf(stay);
         inner += `<div class="stay ${stay.blocked ? 'cblk' : BACH_CLASS[bach]} ${isIn ? '' : 'cont'}" data-open="${esc(bkKey(stay))}">
