@@ -16,7 +16,7 @@ const MONTHS_LONG = ['January','February','March','April','May','June','July','A
 const DAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const VAPID_PUBLIC = 'BODwp-VZZkJEdMsxdzMe_buogsqbGBBVp-zo6geGNvkE9MaHkcUAAKqTiQ4E9m-Dn_E6f0Rap5t1qKgV-wM54fk'; // public half of the alert key
 const PEOPLE = ['Quincy', 'Steph']; // the two bach managers; each phone remembers which one it belongs to
-const DEFAULT_TEMPLATE = "Kia ora {first}, looking forward to having you at Bach {bach} on {day}. Let us know if you have any questions before you arrive.";
+const DEFAULT_TEMPLATE = "Kia ora {first}, looking forward to having you at Bach {bach}. Let us know if you have any questions before you arrive.";
 
 /* ---------- formatting ---------- */
 const pad = n => String(n).padStart(2, '0');
@@ -202,7 +202,7 @@ async function disableAlerts() {
 }
 
 /* ---------- SMS ---------- */
-const DEFAULT_REGULAR = "Kia ora {first}, welcome back to Rangitoto! It's {me} here. Great to have you staying with us again at Bach {bach} from {day}. Let me know roughly when you're arriving, and if there's anything you need before you get here. See you soon!";
+const DEFAULT_REGULAR = "Kia ora {first}, welcome back to Rangitoto! It's {me} here. Great to have you staying with us again at Bach {bach}. Let me know roughly when you're arriving, and give us a shout if you need anything. See you soon!";
 const regKey = n => String(n || '').toLowerCase().replace(/[^a-z ]/g, '').replace(/\s+/g, ' ').trim();
 function isRegular(b) {
   if (!b || b.blocked || !b.name) return false;
