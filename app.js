@@ -59,6 +59,8 @@ async function loadAll() {
   S.changes = changes.data.map(changeFromRow);
   const tpl = settings.data.find(x => x.key === 'template');
   S.template = tpl ? tpl.value : DEFAULT_TEMPLATE;
+  const tpls = settings.data.find(x => x.key === 'templates');
+  S.templates = tpls ? tpls.value : {};
   if (!L.started) { L.started = true; L.seenChangeId = S.changes[0]?.id || 0; saveLocal(); } // first sign-in on this device: start fresh
   S.loadedAt = new Date().toISOString();
   online = true;
@@ -158,7 +160,7 @@ async function checkNow(btn) {
 
 /* ---------- SMS ---------- */
 function smsText(b) {
-  return (S.template || DEFAULT_TEMPLATE)
+  return ((S.templates || {})[b.bach] || S.template || DEFAULT_TEMPLATE)
     .replaceAll('{first}', firstName(b.name)).replaceAll('{name}', b.name)
     .replaceAll('{bach}', b.bach).replaceAll('{day}', fmtLong(b.start).replace(',', ''))
     .replaceAll('{date}', fmtFull(b.start)).replaceAll('{nights}', b.nights)
@@ -383,10 +385,11 @@ function renderSettings() {
     <div class="drop" id="drop">or drop files here</div>
     ${statusHTML()}
   </div>
-  <div class="card"><h2>Check-in text message</h2>
-    <p class="sub">Used by the Text button, on both phones. You can use {first}, {name}, {bach}, {day}, {date}, {nights} and {checkout}.</p>
-    <textarea id="tpl">${esc(S.template)}</textarea>
-    <div class="btns"><button class="btn pri" data-act="savetpl">Save message</button><button class="btn ghost" data-act="resettpl">Reset</button></div>
+  <div class="card"><h2>Check-in text messages</h2>
+    <p class="sub">Each bach has its own message, used by the Text button on both phones. You can use {first}, {name}, {bach}, {day}, {date}, {nights} and {checkout}; they fill in automatically.</p>
+    ${BACHES.map(b => `<div class="tplbox"><div class="hd2 ${BACH_CLASS[b]}">Bach ${b}</div>
+      <textarea data-tpl="${b}">${esc((S.templates || {})[b] || S.template || DEFAULT_TEMPLATE)}</textarea></div>`).join('')}
+    <div class="btns"><button class="btn pri" data-act="savetpl">Save messages</button></div>
   </div>
   <div class="card"><h2>Account</h2><p class="sub">Signed in as ${esc(session?.user?.email || '')}. Signing out removes the bookings saved on this device until you sign in again.</p>
     <button class="btn ghost" data-act="signout" style="color:var(--dbl-ink)">Sign out</button></div>`;
@@ -452,11 +455,10 @@ document.addEventListener('click', async e => {
   else if (d.act === 'check') checkNow(el);
   else if (d.act === 'close') closeModal();
   else if (d.act === 'savetpl') {
-    const value = document.getElementById('tpl').value;
-    const { error } = await sb.from('rihct_settings').upsert({ key: 'template', value, updated_at: new Date().toISOString() });
-    if (error) toast('Could not save: ' + error.message); else { S.template = value; saveCache(); toast('Message saved for both phones.'); }
+    const value = Object.fromEntries([...document.querySelectorAll('[data-tpl]')].map(t => [t.dataset.tpl, t.value]));
+    const { error } = await sb.from('rihct_settings').upsert({ key: 'templates', value, updated_at: new Date().toISOString() });
+    if (error) toast('Could not save: ' + error.message); else { S.templates = value; saveCache(); toast('Messages saved for both phones.'); }
   }
-  else if (d.act === 'resettpl') { document.getElementById('tpl').value = DEFAULT_TEMPLATE; }
   else if (d.act === 'signout') { await sb.auth.signOut(); S = { snapshots: {}, ticks: {}, changes: [], template: DEFAULT_TEMPLATE }; saveCache(); ui.tab = 'today'; }
   else if (d.act === 'recheck') boot();
   else if (d.act === 'toSignup') { ui.auth = 'signup'; render(); }
