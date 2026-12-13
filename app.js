@@ -14,6 +14,7 @@ const CACHE = 'rihct.cache.v2';
 const LOCAL = 'rihct.local.v2';
 const MONTHS_LONG = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const DAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const VAPID_PUBLIC = 'BODwp-VZZkJEdMsxdzMe_buogsqbGBBVp-zo6geGNvkE9MaHkcUAAKqTiQ4E9m-Dn_E6f0Rap5t1qKgV-wM54fk'; // public half of the alert key
 const PEOPLE = ['Quincy', 'Steph']; // the two bach managers; each phone remembers which one it belongs to
 const DEFAULT_TEMPLATE = "Kia ora {first}, looking forward to having you at Bach {bach} on {day}. Let us know if you have any questions before you arrive.";
 
@@ -159,6 +160,45 @@ async function checkNow(btn) {
   render();
 }
 
+/* ---------- phone alerts ---------- */
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+function alertStatusHTML() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    return isIOS && !standalone
+      ? `On iPhone, alerts only work from the home-screen app. In Safari tap Share, then <b>Add to Home Screen</b>, open the app from that icon and come back here.`
+      : `This browser can't receive alerts. Try Chrome on Android or the home-screen app on iPhone.`;
+  }
+  if (Notification.permission === 'denied') return `Alerts are blocked for this app in your phone's settings. Allow notifications for it, then come back here.`;
+  if (L.pushOn && Notification.permission === 'granted') return `<p style="margin:0 0 10px">On. This phone gets an alert after the 8 am check when a booking in the next 30 days is new, cancelled or moved.</p>
+    <div class="btns"><button class="btn sec" data-act="alertTest">Send test alert</button><button class="btn ghost" data-act="alertsOff">Turn off</button></div>`;
+  return `<p style="margin:0 0 10px">Get an alert on this phone after the 8 am check when a booking in the next 30 days is new, cancelled or moved.</p>
+    <div class="btns"><button class="btn pri" data-act="alertsOn">Turn on alerts</button></div>`;
+}
+function b64urlToBytes(s) { const p = '='.repeat((4 - s.length % 4) % 4); const r = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from([...r].map(c => c.charCodeAt(0))); }
+async function enableAlerts(btn) {
+  try {
+    if (btn) btn.disabled = true;
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { toast('Alerts not allowed.'); render(); return; }
+    const reg = await navigator.serviceWorker.ready;
+    const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(VAPID_PUBLIC) });
+    const j = sub.toJSON();
+    const { error } = await sb.from('rihct_push_subs').upsert({ endpoint: j.endpoint, subscription: j, device: `${L.me || 'Phone'} · ${isIOS ? 'iPhone' : /Android/.test(navigator.userAgent) ? 'Android' : 'Computer'}`, user_id: session.user.id });
+    if (error) throw error;
+    L.pushOn = true; saveLocal(); toast('Alerts are on for this phone.');
+  } catch (e) { toast('Could not turn on alerts: ' + (e.message || e)); }
+  render();
+}
+async function disableAlerts() {
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) { await sb.from('rihct_push_subs').delete().eq('endpoint', sub.endpoint); await sub.unsubscribe(); }
+  } catch {}
+  L.pushOn = false; saveLocal(); toast('Alerts are off for this phone.'); render();
+}
+
 /* ---------- SMS ---------- */
 function smsText(b) {
   return ((S.templates || {})[b.bach] || S.template || DEFAULT_TEMPLATE)
@@ -282,7 +322,7 @@ function renderToday(B) {
     ${dayBlock(tm, B, { showEmpty: true, title: 'Tomorrow · ' + fmtLong(tm) })}
   </div>
   <div class="card"><div class="row"><h2>Data</h2><span class="spacer"></span><button class="btn sec" data-act="check">${icon('turn')} Check now</button><button class="btn ghost" data-tab="settings">${icon('gear')}</button></div>
-  <p class="sub" style="margin:6px 0 0">The calendars are checked automatically every morning at 6 am.</p>${statusHTML()}</div>`;
+  <p class="sub" style="margin:6px 0 0">The calendars are checked automatically every morning at 8 am.</p>${statusHTML()}</div>`;
 }
 
 function weekSection(title, from, B, open) {
@@ -368,7 +408,7 @@ function renderWeek(B, seg) {
 }
 
 function renderChanges() {
-  if (!S.changes.length) return `<div class="card"><h1>What's changed</h1><p class="sub">Nothing yet. Every morning at 6 am, and whenever a CSV is uploaded, new bookings, cancellations and date changes are listed here.</p></div>`;
+  if (!S.changes.length) return `<div class="card"><h1>What's changed</h1><p class="sub">Nothing yet. Every morning at 8 am, and whenever a CSV is uploaded, new bookings, cancellations and date changes are listed here.</p></div>`;
   const seen = L.seenChangeId || 0;
   const rows = S.changes.map(c => {
     const label = { new: 'NEW', cancelled: 'CANCELLED', moved: 'MOVED', updated: 'UPDATED' }[c.type];
@@ -383,7 +423,7 @@ function renderChanges() {
 function renderSettings() {
   return `<div class="card"><h1>Settings</h1>
     <h2 style="margin-top:14px">Update bookings</h2>
-    <p class="sub">The calendars are read automatically at 6 am. Upload each bach's CSV from Holiday Houses to add phone numbers and guest counts. You can pick several files at once.</p>
+    <p class="sub">The calendars are read automatically at 8 am. Upload each bach's CSV from Holiday Houses to add phone numbers and guest counts. You can pick several files at once.</p>
     <div class="btns"><button class="btn pri" data-act="upload">${icon('up')} Upload CSV</button><button class="btn sec" data-act="check">${icon('turn')} Check calendars now</button></div>
     <div class="drop" id="drop">or drop files here</div>
     ${statusHTML()}
@@ -394,6 +434,7 @@ function renderSettings() {
       <textarea data-tpl="${b}">${esc((S.templates || {})[b] || S.template || DEFAULT_TEMPLATE)}</textarea></div>`).join('')}
     <div class="btns"><button class="btn pri" data-act="savetpl">Save messages</button></div>
   </div>
+  <div class="card"><h2>Phone alerts</h2><div id="alertBox" class="sub">${alertStatusHTML()}</div></div>
   <div class="card"><h2>This phone</h2><p class="sub">Check-in texts sent from this phone are signed by:</p>
     <div class="seg">${PEOPLE.map(p => `<button data-me="${p}" class="${(L.me || '') === p ? 'on' : ''}">${p}</button>`).join('')}</div></div>
   <div class="card"><h2>Account</h2><p class="sub">Signed in as ${esc(session?.user?.email || '')}. Signing out removes the bookings saved on this device until you sign in again.</p>
@@ -468,6 +509,9 @@ document.addEventListener('click', async e => {
   }
   else if (d.act === 'signout') { await sb.auth.signOut(); S = { snapshots: {}, ticks: {}, changes: [], template: DEFAULT_TEMPLATE }; saveCache(); ui.tab = 'today'; }
   else if (d.act === 'recheck') boot();
+  else if (d.act === 'alertsOn') enableAlerts(el);
+  else if (d.act === 'alertsOff') disableAlerts();
+  else if (d.act === 'alertTest') { const { data, error } = await sb.functions.invoke('rihct-ical-sync', { body: { reason: 'test-push' } }); toast(error ? 'Test failed: ' + error.message : `Test alert sent to ${data.sent} phone${data.sent === 1 ? '' : 's'}.`); }
   else if (d.act === 'toSignup') { ui.auth = 'signup'; render(); }
   else if (d.act === 'toSignin') { ui.auth = 'signin'; render(); }
   else if (d.act === 'forgot') {
@@ -522,6 +566,7 @@ document.addEventListener('touchend', e => {
 // coming back to the app: refresh
 document.addEventListener('visibilitychange', () => { if (!document.hidden && member) queueReload(); });
 
+if (location.hash === '#changes') ui.tab = 'changes';
 render();
 start();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
