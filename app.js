@@ -608,6 +608,11 @@ document.addEventListener('touchend', e => {
 document.addEventListener('visibilitychange', () => { if (!document.hidden && member) queueReload(); });
 
 if (location.hash === '#changes') ui.tab = 'changes';
+// open straight to the saved copy if this phone was signed in last time (no sign-in flash while we check)
+try {
+  const stored = JSON.parse(localStorage.getItem('sb-vszmctacjjcuzxhnylof-auth-token') || 'null');
+  if (stored?.user) { session = stored; online = true; if (Object.keys(S.snapshots || {}).length) member = true; }
+} catch {}
 render();
 start();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
