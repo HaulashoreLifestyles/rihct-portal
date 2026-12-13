@@ -2,7 +2,7 @@
 const { createClient } = window.supabase; // vendor-supabase.js (supabase-js 2.120.0), kept locally so the app opens offline
 import {
   BACHES, MONTHS, addDays, diffDays, toD, fromD, mondayOf, todayStr, normName, guestsOf, bkKey,
-  bookingsFromCSV, parseICS, allBookings, applySnapshot, tasksFor,
+  bookingsFromCSV, parseICS, allBookings, applySnapshot, tasksFor, combineBach,
 } from './logic.js';
 
 const SUPABASE_URL = 'https://vszmctacjjcuzxhnylof.supabase.co';
@@ -136,7 +136,7 @@ async function boot() {
 async function importFiles(files) {
   if (!member) return toast('Sign in first.');
   if (!isOwner()) return toast("Only Quincy's account can update the bookings.");
-  const msgs = []; let nChanges = 0, done = [];
+  const msgs = []; let nChanges = 0, done = [], addedNames = [];
   for (const f of files) {
     const text = await f.text();
     try {
@@ -152,6 +152,21 @@ async function importFiles(files) {
         bach = c.bach; kind = 'csv'; bookings = c.bookings;
       }
       const r = applySnapshot(S.snapshots, bach, kind, bookings);
+      // guests whose phone, email or guest numbers came in with this upload
+      const added = [];
+      if (kind === 'csv') {
+        const t = todayStr(), before = combineBach(bach, S.snapshots), after = combineBach(bach, r.snaps);
+        for (const b of after) {
+          if (b.blocked || !b.name || b.end < t) continue;
+          const a = before.find(x => x.start === b.start && normName(x.name) === normName(b.name)); if (!a) continue;
+          const what = [];
+          if (b.phone && !a.phone) what.push('phone');
+          if (b.email && !a.email) what.push('email');
+          if (guestsOf(b) != null && guestsOf(a) == null) what.push('guest numbers');
+          if (what.length) added.push({ at: r.snap.at, bach, type: 'updated', name: b.name, start: b.start, end: b.end, nights: b.nights, detail: 'details added: ' + what.join(', ') });
+        }
+        r.changes.push(...added);
+      }
       const up = await sb.from('rihct_snapshots').upsert({ bach, kind, at: r.snap.at, bookings: r.snap.bookings, coverage: r.snap.coverage, updated_by: session.user.id });
       if (up.error) throw up.error;
       if (r.changes.length) {
@@ -161,12 +176,15 @@ async function importFiles(files) {
         })));
         if (ins.error) throw ins.error;
       }
-      S.snapshots = r.snaps; nChanges += r.changes.length; done.push('Bach ' + bach);
+      S.snapshots = r.snaps; nChanges += r.changes.length - added.length; done.push('Bach ' + bach);
+      addedNames.push(...added.map(a => a.name.trim()));
     } catch (e) { msgs.push(`${f.name}: ${e.message || e}`); }
   }
   try { await loadAll(); } catch {}
   render();
-  let msg = done.length ? `Updated ${[...new Set(done)].join(', ')}. ${nChanges ? nChanges + ' change' + (nChanges > 1 ? 's' : '') + ' found.' : 'No changes.'}` : '';
+  const an = [...new Set(addedNames)];
+  const addedMsg = an.length ? ` Details now added for ${an.length > 3 ? an.slice(0, 3).join(', ') + ` and ${an.length - 3} more` : an.join(', ').replace(/, ([^,]*)$/, ' and $1')}.` : '';
+  let msg = done.length ? `Updated ${[...new Set(done)].join(', ')}. ${nChanges ? nChanges + ' booking change' + (nChanges > 1 ? 's' : '') + ' found.' : an.length ? 'No booking changes.' : 'Nothing new.'}${addedMsg}` : '';
   toast((msg + ' ' + msgs.join(' ')).trim() || 'Nothing imported.');
 }
 function guessBachForIcs(list) {
@@ -494,7 +512,8 @@ function renderChanges() {
     let what = `Bach ${c.bach}, ${esc(c.name)}, ${fmtShort(c.start)} to ${fmtShort(c.end)}`;
     if (c.type === 'moved' && c.was) what = `Bach ${c.bach}, ${esc(c.name)}, was ${fmtShort(c.was.start)} to ${fmtShort(c.was.end)}, now ${fmtShort(c.start)} to ${fmtShort(c.end)}`;
     if (c.type === 'updated') what += `: ${esc(c.detail)}`;
-    return `<div class="chg ${c.id > seen ? 'unseen' : ''}"><span class="ty ${c.type}">${label}</span><div><div>${what}</div><div class="w">Found ${fmtStamp(c.at)} · from ${c.source === 'csv' ? 'CSV upload' : 'daily calendar check'}</div></div></div>`;
+    const lbl = c.type === 'updated' && /^details added/.test(c.detail || '') ? 'DETAILS' : label;
+    return `<div class="chg ${c.id > seen ? 'unseen' : ''}" data-open="${esc(bkKey({ bach: c.bach, start: c.start, name: c.name }))}" style="cursor:pointer"><span class="ty ${c.type}">${lbl}</span><div><div>${what}</div><div class="w">Found ${fmtStamp(c.at)} · from ${c.source === 'csv' ? 'CSV upload' : 'daily calendar check'}</div></div></div>`;
   }).join('');
   return `<div class="card"><h1>What's changed</h1><div class="sub">Newest first. Only stays that haven't finished yet are compared.</div><div style="margin-top:8px">${rows}</div></div>`;
 }
@@ -578,7 +597,7 @@ function renderSettings() {
 function openBooking(key) {
   const all = bookingsNow();
   let b = all.find(x => bkKey(x) === key);
-  if (!b) return;
+  if (!b) return openGone(key);
   const sib = b.blocked ? [] : all.filter(x => !x.blocked && x !== b && x.start === b.start && regKey(x.name) && regKey(x.name) === regKey(b.name));
   if (sib.length) b = { ...b, phone: b.phone || sib.find(x => x.phone)?.phone, baches: BACHES.filter(x => x === b.bach || sib.some(y => y.bach === x)) };
   const g = guestsOf(b);
@@ -647,6 +666,20 @@ async function saveRegulars(value, msg) {
   const { error } = await sb.from('rihct_settings').upsert({ key: 'regulars', value, updated_at: new Date().toISOString() });
   if (error) { toast('Could not save: ' + error.message); return; }
   S.regulars = value; saveCache(); render(); if (msg) toast(msg);
+}
+// a booking from the Changes list that is no longer on the calendar (e.g. cancelled)
+function openGone(key) {
+  const c = S.changes.find(x => bkKey({ bach: x.bach, start: x.start, name: x.name }) === key);
+  if (!c) return;
+  document.getElementById('sheet').innerHTML = `
+    <div class="sh">${icon('bed')}<h2>Booking Details</h2><button class="iconbtn" data-act="close" aria-label="Close">${icon('x')}</button></div>
+    <div class="bd">
+      <div class="hero ${BACH_CLASS[c.bach]}" style="border:0"><div class="t">Bach ${c.bach}</div>
+        <div class="s" style="color:var(--ink)">${fmtFull(c.start)} → ${fmtFull(c.end)} (${c.nights} night${c.nights > 1 ? 's' : ''})</div></div>
+      <div class="grid2">${`<div class="kv">${icon('user')}<div><div class="k">Guest Name</div><div class="v">${esc(c.name)}</div></div></div>`}</div>
+      <p class="warn">${c.type === 'cancelled' ? 'This booking was cancelled' : 'This booking is no longer on the calendar'}, so there are no more details to show.</p>
+    </div>`;
+  document.getElementById('modal').classList.add('on');
 }
 function closeModal() { document.getElementById('modal').classList.remove('on'); }
 function askBach(fileName) {

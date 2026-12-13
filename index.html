@@ -37,7 +37,9 @@ svg.i{width:1.15em;height:1.15em;vertical-align:-0.2em;flex:none;fill:none;strok
 /* Header */
 header{background:var(--blue);color:#fff;position:sticky;top:0;z-index:20;padding-top:env(safe-area-inset-top,0px)}
 .hwrap{max-width:1200px;margin:0 auto;display:flex;align-items:center;gap:14px;padding:12px 18px}
-.brand{display:flex;align-items:center;gap:12px;font-weight:800;font-size:22px;letter-spacing:-.01em;flex:1;min-width:0}
+.brand{display:flex;align-items:center;gap:12px;font-weight:800;font-size:22px;letter-spacing:-.01em;flex:1;min-width:0;background:none;border:0;color:inherit;font-family:inherit;padding:10px 0;margin:-10px 0;text-align:left;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.brand svg,.brand span{pointer-events:none}
+html{touch-action:manipulation}
 .brand svg{width:26px;height:26px}
 .topnav{display:none;gap:6px}
 .topnav button,.pill{border:0;background:transparent;color:#fff;padding:9px 14px;border-radius:999px;font-weight:600;display:flex;gap:8px;align-items:center}
@@ -260,7 +262,7 @@ footer{text-align:center;color:var(--muted);font-size:13px;padding:10px 0 30px}
 
 <header>
   <div class="hwrap">
-    <div class="brand" data-tab="today" role="button" title="Today" style="cursor:pointer"><svg class="i"><use href="#i-home"/></svg><span>RIHCT Portal</span></div>
+    <button class="brand" data-tab="today" title="Back to Today" aria-label="RIHCT Portal, back to Today"><svg class="i"><use href="#i-home"/></svg><span>RIHCT Portal</span></button>
     <div class="topnav" id="topnav"></div>
     <button class="pill iconpill" id="settingsBtn" data-tab="settings" title="Settings and sign out" aria-label="Settings and sign out"><svg class="i"><use href="#i-gear"/></svg></button>
     <button class="pill" id="uploadBtn" title="Upload CSV or calendar files"><svg class="i"><use href="#i-up"/></svg><span class="lbl">Update</span></button>
