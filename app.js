@@ -202,7 +202,7 @@ async function disableAlerts() {
 }
 
 /* ---------- SMS ---------- */
-const DEFAULT_REGULAR = "Kia ora {first}, welcome back to Rangitoto! It's {me} here. Great to have you staying with us again at Bach {bach}. Let me know roughly when you're arriving, and give us a shout if you need anything. See you soon!";
+const DEFAULT_REGULAR = "Kia ora {first}, welcome back to Rangitoto! It's {me} here. Great to have you staying with us again. Let me know roughly when you're arriving, and give us a shout if you need anything. See you soon!";
 const regKey = n => String(n || '').toLowerCase().replace(/[^a-z ]/g, '').replace(/\s+/g, ' ').trim();
 function isRegular(b) {
   if (!b || b.blocked || !b.name) return false;
