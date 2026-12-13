@@ -316,14 +316,15 @@ function renderMonth(B, seg) {
       return `<div class="${cls}" style="grid-column:${i * 2 + 1}/span 2"><span class="dn">${toD(d).getUTCDate()}</span>${flag}</div>`;
     }).join('');
     const wEnd = addDays(w, 7);
-    const bars = B.filter(b => b.start < wEnd && b.end > w).map(b => {
+    // b.end >= w: a stay that checks out on this week's Monday still shows its check-out morning
+    const bars = B.filter(b => b.start < wEnd && b.end >= w).map(b => {
       const s = diffDays(w, b.start), e = diffDays(w, b.end);
-      const c1 = s < 0 ? 1 : s * 2 + 2, c2 = e > 7 ? 15 : e * 2 + 2;
+      const c1 = s < 0 ? 1 : s * 2 + 2, c2 = e >= 7 ? 15 : e * 2 + 2; // check-out on next Monday: bar runs to the week's edge, shading shows next week
       const lane = BACHES.indexOf(b.bach);
       if (c2 <= c1 || lane < 0) return '';
       const g = guestsOf(b);
       const label = b.blocked ? `Bach ${b.bach} - Blocked` : `Bach ${b.bach} - ${esc(b.name)}`;
-      const cls = ['bar', b.blocked ? 'cblk' : BACH_CLASS[b.bach], b.end <= t ? 'past' : '', s < 0 ? 'cl' : '', e > 7 ? 'cr' : '', e <= 7 ? 'out' : ''].join(' ');
+      const cls = ['bar', b.blocked ? 'cblk' : BACH_CLASS[b.bach], b.end <= t ? 'past' : '', s < 0 ? 'cl' : '', e >= 7 ? 'cr' : '', e < 7 ? 'out' : ''].join(' ');
       // the last half-day of the bar is the check-out morning: shaded darker
       return `<div class="${cls}" style="grid-column:${c1}/${c2};grid-row:${lane + 2};--n:${c2 - c1}" data-open="${esc(bkKey(b))}" title="${esc(label)}"><span class="nm">${label}</span>${g != null && !b.blocked ? `<span class="g">(${g})</span>` : ''}</div>`;
     }).join('');
