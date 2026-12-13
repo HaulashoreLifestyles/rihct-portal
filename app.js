@@ -14,6 +14,7 @@ const CACHE = 'rihct.cache.v2';
 const LOCAL = 'rihct.local.v2';
 const MONTHS_LONG = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const DAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const PEOPLE = ['Quincy', 'Steph']; // the two bach managers; each phone remembers which one it belongs to
 const DEFAULT_TEMPLATE = "Kia ora {first}, looking forward to having you at Bach {bach} on {day}. Let us know if you have any questions before you arrive.";
 
 /* ---------- formatting ---------- */
@@ -161,6 +162,7 @@ async function checkNow(btn) {
 /* ---------- SMS ---------- */
 function smsText(b) {
   return ((S.templates || {})[b.bach] || S.template || DEFAULT_TEMPLATE)
+    .replaceAll('{me}', L.me || PEOPLE[0]).replaceAll('{partner}', PEOPLE.find(p => p !== (L.me || PEOPLE[0])))
     .replaceAll('{first}', firstName(b.name)).replaceAll('{name}', b.name)
     .replaceAll('{bach}', b.bach).replaceAll('{day}', fmtLong(b.start).replace(',', ''))
     .replaceAll('{date}', fmtFull(b.start)).replaceAll('{nights}', b.nights)
@@ -272,7 +274,8 @@ function renderToday(B) {
     return `<div class="tn ${BACH_CLASS[bach]}" data-open="${esc(bkKey(b))}" style="cursor:pointer"><div class="b">Bach ${bach}</div><div class="n">${esc(b.name)}</div>
       <div class="m">Night ${night} of ${b.nights}${g != null ? ` · ${g} guest${g === 1 ? '' : 's'}` : ''} · leaves ${fmtDay(b.end)}</div></div>`;
   }).join('');
-  return `${banner}
+  const who = L.me ? '' : `<div class="banner">${icon('user')} Whose phone is this? It's used to sign your check-in texts. ${PEOPLE.map(p => `<button class="btn sec" data-me="${p}">${p}</button>`).join('')}</div>`;
+  return `${who}${banner}
   <div class="card"><h1>${fmtLong(t)}</h1><div class="sub">Who's in tonight</div><div class="tonight">${cards}</div></div>
   <div class="card"><h2>Today and tomorrow</h2>
     ${dayBlock(t, B, { showEmpty: true, title: 'Today' })}
@@ -386,11 +389,13 @@ function renderSettings() {
     ${statusHTML()}
   </div>
   <div class="card"><h2>Check-in text messages</h2>
-    <p class="sub">Each bach has its own message, used by the Text button on both phones. You can use {first}, {name}, {bach}, {day}, {date}, {nights} and {checkout}; they fill in automatically.</p>
+    <p class="sub">Each bach has its own message, used by the Text button on both phones. You can use {me} (whoever's phone it is), {partner} (the other one), {first}, {name}, {bach}, {day}, {date}, {nights} and {checkout}; they fill in automatically.</p>
     ${BACHES.map(b => `<div class="tplbox"><div class="hd2 ${BACH_CLASS[b]}">Bach ${b}</div>
       <textarea data-tpl="${b}">${esc((S.templates || {})[b] || S.template || DEFAULT_TEMPLATE)}</textarea></div>`).join('')}
     <div class="btns"><button class="btn pri" data-act="savetpl">Save messages</button></div>
   </div>
+  <div class="card"><h2>This phone</h2><p class="sub">Check-in texts sent from this phone are signed by:</p>
+    <div class="seg">${PEOPLE.map(p => `<button data-me="${p}" class="${(L.me || '') === p ? 'on' : ''}">${p}</button>`).join('')}</div></div>
   <div class="card"><h2>Account</h2><p class="sub">Signed in as ${esc(session?.user?.email || '')}. Signing out removes the bookings saved on this device until you sign in again.</p>
     <button class="btn ghost" data-act="signout" style="color:var(--dbl-ink)">Sign out</button></div>`;
 }
@@ -437,6 +442,8 @@ function toast(msg) { const t = document.getElementById('toast'); t.textContent 
 /* ---------- events ---------- */
 document.addEventListener('click', async e => {
   if (e.target.closest('[data-stop]') || e.target.matches('input[type=checkbox]')) return;
+  const meBtn = e.target.closest('[data-me]');
+  if (meBtn) { L.me = meBtn.dataset.me; saveLocal(); render(); toast(`This phone will sign texts as ${L.me}.`); return; }
   const el = e.target.closest('[data-tab],[data-open],[data-act],[data-cal],[data-month],[data-week]');
   if (!el) { if (e.target.id === 'modal') closeModal(); return; }
   const d = el.dataset;
