@@ -73,6 +73,8 @@ async function loadAll() {
   S.phones = phs ? phs.value : {};
   const regs = settings.data.find(x => x.key === 'regulars');
   S.regulars = regs ? regs.value : {};
+  if (isOwner()) { const bl = await sb.from('rihct_blacklist').select('*').order('at', { ascending: false }); if (!bl.error) S.blacklist = bl.data; }
+  else S.blacklist = [];
   if (!L.started) { L.started = true; L.seenChangeId = S.changes[0]?.id || 0; saveLocal(); } // first sign-in on this device: start fresh
   S.loadedAt = new Date().toISOString();
   online = true;
@@ -369,7 +371,7 @@ function render() {
   const B = bookingsNow();
   const offline = !online ? `<div class="banner">${icon('info')} No signal. Showing the copy saved on this phone${S.loadedAt ? ' from ' + fmtStamp(S.loadedAt) : ''}.${Object.keys(L.pendingTicks || {}).length ? ` ${Object.keys(L.pendingTicks).length} tick${Object.keys(L.pendingTicks).length > 1 ? 's' : ''} will sync when you're back in range.` : ' Ticks you make will sync when you\'re back in range.'}</div>` : '';
   if (!Object.keys(S.snapshots).length && ui.tab !== 'settings') { m.innerHTML = offline + renderWelcome(); return; }
-  m.innerHTML = offline + ({ today: renderToday, calendar: renderCalendar, todos: renderTodos, changes: renderChanges, settings: renderSettings }[ui.tab])(B);
+  m.innerHTML = offline + ({ today: renderToday, calendar: renderCalendar, todos: renderTodos, changes: renderChanges, settings: renderSettings, blacklist: renderBlacklist }[ui.tab])(B);
   if (ui.tab === 'changes' && S.changes.length) { L.seenChangeId = S.changes[0].id; saveLocal(); setTimeout(renderNav, 1500); }
 }
 
@@ -415,7 +417,7 @@ function taskHTML(t) {
     const reg = isRegular(b);
     const act = b.phone ? `<a class="act" href="${esc(smsHref(b))}" data-stop>${icon('send')}${reg ? 'Welcome' : 'Text'}</a>`
       : b.email ? `<a class="act" href="${esc(mailHref(b))}"${mailTarget} data-stop>${icon('mail')}Email</a>` : '';
-    return `<div class="task text ${done ? 'done' : ''}">${cb}${icon('send')}<div class="txt" data-open="${esc(bkKey(b))}">Send ${reg ? 'welcome-back ' : ''}text to <b>${esc(b.name)}</b>${reg ? ' <span class="star" title="Regular">★</span>' : ''} ${ph} checking-in to <b>${b.baches?.length > 1 ? 'Baches' : 'Bach'} ${bachWords(b)}</b></div>${act}</div>`;
+    return `<div class="task text ${done ? 'done' : ''}">${cb}${icon('send')}<div class="txt" data-open="${esc(bkKey(b))}">Send ${reg ? 'welcome-back ' : ''}text to <b>${esc(b.name)}</b>${reg ? ' <span class="star" title="Regular">★</span>' : ''}${blBadge(b)} ${ph} checking-in to <b>${b.baches?.length > 1 ? 'Baches' : 'Bach'} ${bachWords(b)}</b></div>${act}</div>`;
   }
   const map = { clean: ['clean', 'spark', 'Clean'], turn: ['turn', 'turn', 'Turnover'], dbl: ['dbl', 'bolt', 'Double Turnover'] }[t.kind];
   return `<div class="task ${map[0]} ${done ? 'done' : ''}">${cb}${icon(map[1])}<div class="txt">${map[2]}</div><span class="where">${bachList(t.baches)}</span></div>`;
@@ -453,7 +455,7 @@ function renderToday(B) {
     }
     if (b.blocked) return `<div class="tn cblk" data-open="${esc(bkKey(b))}"><div class="b">Bach ${bach}</div><div class="n">Blocked</div><div class="m">until ${fmtDay(b.end)}</div></div>`;
     const night = diffDays(b.start, t) + 1, g = guestsOf(b);
-    return `<div class="tn ${BACH_CLASS[bach]}" data-open="${esc(bkKey(b))}" style="cursor:pointer"><div class="b">Bach ${bach}</div><div class="n">${esc(b.name)}</div>
+    return `<div class="tn ${BACH_CLASS[bach]}" data-open="${esc(bkKey(b))}" style="cursor:pointer"><div class="b">Bach ${bach}</div><div class="n">${esc(b.name)}${blBadge(b)}</div>
       <div class="m">Night ${night} of ${b.nights}${g != null ? ` · ${g} guest${g === 1 ? '' : 's'}` : ''} · leaves ${fmtDay(b.end)}</div></div>`;
   }).join('');
   const who = L.me ? '' : isOwner()
@@ -557,7 +559,7 @@ function renderChanges() {
   const seen = L.seenChangeId || 0;
   const rows = S.changes.map(c => {
     const label = { new: 'NEW', cancelled: 'CANCELLED', moved: 'MOVED', updated: 'UPDATED' }[c.type];
-    let what = `Bach ${c.bach}, ${esc(c.name)}, ${fmtShort(c.start)} to ${fmtShort(c.end)}`;
+    let what = `Bach ${c.bach}, ${esc(c.name)}${c.type !== 'cancelled' ? blBadge({ name: c.name }, true) : ''}, ${fmtShort(c.start)} to ${fmtShort(c.end)}`;
     if (c.type === 'moved' && c.was) what = `Bach ${c.bach}, ${esc(c.name)}, was ${fmtShort(c.was.start)} to ${fmtShort(c.was.end)}, now ${fmtShort(c.start)} to ${fmtShort(c.end)}`;
     if (c.type === 'updated') what += `: ${esc(c.detail)}`;
     const lbl = c.type === 'updated' && /^details added/.test(c.detail || '') ? 'DETAILS' : label;
@@ -636,6 +638,8 @@ function renderSettings() {
     <div class="btns"><button class="btn pri" data-act="saveregs">Save regulars</button></div>
   </div>
   <div class="card"><h2>Phone alerts</h2><div id="alertBox" class="sub">${alertStatusHTML()}</div></div>
+  <div class="card"><div class="row"><h2>Blacklist</h2><span class="spacer"></span><button class="btn sec" data-tab="blacklist">Open (${(S.blacklist || []).length})</button></div>
+    <p class="sub">Guests who left a bach in a bad state, with photos and a report you can send to the booking coordinator.</p></div>
   ${thisPhoneHTML()}
   ${peopleHTML()}
   <div class="card"><h2>Account</h2><p class="sub">Signed in as ${esc(session?.user?.email || '')}. Signing out removes the bookings saved on this device until you sign in again.</p>
@@ -657,7 +661,7 @@ function openBooking(key) {
         <div class="s" style="color:var(--ink)">${fmtFull(b.start)} → ${fmtFull(b.end)} (${b.nights} night${b.nights > 1 ? 's' : ''})</div></div>
       ${b.blocked ? `<p class="sub" style="margin-top:16px">These dates are blocked on Holiday Houses.</p>` : `
       <div class="grid2">
-        ${kv('user', 'Guest Name', esc(b.name) + (isRegular(b) ? ' <span class="star">★ Regular</span>' : ''))}
+        ${kv('user', 'Guest Name', esc(b.name) + (isRegular(b) ? ' <span class="star">★ Regular</span>' : '') + blBadge(b, true))}
         ${kv('users', 'Guests', g != null ? `${g} (Adults: ${b.adults || 0}, Children: ${b.children || 0})` : '')}
         ${kv('mail', 'Email', b.email ? `<a href="mailto:${esc(b.email)}">${esc(b.email)}</a>` : '')}
         ${kv('phone', 'Phone', b.phone ? `<a href="tel:${esc(b.phone)}">${esc(b.phoneRaw || b.phone)}</a>` : '')}
@@ -669,7 +673,8 @@ function openBooking(key) {
         : `<p class="warn">No phone number for this guest yet.</p>`)}
       ${b.email ? `<div class="btns"><a class="btn sec" href="${esc(mailHref(b, 'checkin'))}"${mailTarget}>${icon('mail')} Email check-in text</a><a class="btn sec" href="${esc(mailHref(b, 'regular'))}"${mailTarget}>${icon('mail')} Email welcome-back text</a></div>` : ''}
       ${b.phoneManual && isOwner() ? `<p class="sub">Phone number added by hand. <a href="#" data-addphone="${esc(key)}" data-clear="1">Remove it</a></p>` : ''}
-      ${!isOwner() ? '' : `<div class="btns"><button class="btn ghost" data-reg="${esc(key)}">${isRegular(b) ? '☆ Not a regular' : '★ Mark as a regular'}</button></div>`}`}
+      ${!isOwner() ? '' : `<div class="btns"><button class="btn ghost" data-reg="${esc(key)}">${isRegular(b) ? '☆ Not a regular' : '★ Mark as a regular'}</button>
+        ${blFind(b) ? `<button class="btn ghost bl" data-act="blview">⚠️ View blacklist entry</button>` : `<button class="btn ghost bl" data-blform="${esc(key)}">⚠️ Blacklist guest</button>`}</div>`}`}
       ${b.notes ? `<div class="notes" style="margin-top:18px"><div class="kv">${icon('info')}<div><div class="k">Notes</div><div class="v" style="font-size:15px">${esc(b.notes)}</div></div></div></div>` : ''}
     </div>`;
   document.getElementById('modal').classList.add('on');
@@ -729,6 +734,155 @@ function openGone(key) {
     </div>`;
   document.getElementById('modal').classList.add('on');
 }
+/* ---------- blacklist (owners only) ---------- */
+const COORDINATOR_EMAIL = 'overnightrangitoto@gmail.com';
+const BL_REASONS = ['Left it untidy', 'Damage', 'More guests than booked', 'Noise or complaints', 'Other'];
+const digits = s => String(s || '').replace(/\D/g, '').replace(/^64/, '0');
+function blFind(b) {
+  if (!isOwner() || !b || b.blocked) return null;
+  const n = regKey(b.name), e = (b.email || '').trim().toLowerCase(), ph = digits(b.phone);
+  return (S.blacklist || []).find(x => (n && regKey(x.name) === n) || (e && (x.email || '').toLowerCase() === e) || (ph.length >= 7 && digits(x.phone) === ph)) || null;
+}
+const blBadge = (b, long) => blFind(b) ? ` <span class="blk">⚠️${long ? ' Blacklisted' : ''}</span>` : '';
+function blText(x) {
+  return [`Blacklisted guest: ${x.name}`,
+    x.bach ? `Bach ${x.bach}${x.start_date ? `, ${fmtFull(x.start_date)} to ${fmtFull(x.end_date)}` : ''}` : '',
+    x.email ? `Email: ${x.email}` : '', x.phone ? `Phone: ${x.phone}` : '',
+    `Reason: ${(x.reasons || []).join(', ') || '–'}`, x.notes ? `What happened: ${x.notes}` : '',
+    (x.photos || []).length ? `Photos: ${x.photos.length} (available on request)` : '',
+    `Reported by ${x.added_by_name || 'the bach managers'} on ${fmtStamp(x.at)}`].filter(Boolean).join('\n');
+}
+function blMailHref(x) {
+  const su = `Blacklisted guest: ${x.name}${x.bach ? `, Bach ${x.bach}` : ''}`;
+  const body = `Kia ora,\n\nPlease note the following guest as blacklisted.\n\n${blText(x)}\n\nNgā mihi,\n${L.me || ''}`;
+  return onPhone ? `mailto:${COORDINATOR_EMAIL}?subject=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`
+    : `https://mail.google.com/mail/?view=cm&fs=1&to=${COORDINATOR_EMAIL}&su=${encodeURIComponent(su)}&body=${encodeURIComponent(body)}`;
+}
+function openBlForm(key) {
+  const b = bookingsNow().find(x => bkKey(x) === key); if (!b) return;
+  document.getElementById('sheet').innerHTML = `
+    <div class="sh">${icon('info')}<h2>Blacklist guest</h2><button class="iconbtn" data-act="close" aria-label="Close">${icon('x')}</button></div>
+    <div class="bd" id="blForm" data-key="${esc(key)}">
+      <p><b>${esc(b.name)}</b>, Bach ${b.bach}, ${fmtShort(b.start)} to ${fmtShort(b.end)}</p>
+      <p class="sub">Keep it factual, for example "kitchen left dirty, rubbish not removed". The guest can ask to see what's recorded about them.</p>
+      <h3 class="ph">Reason</h3>
+      ${BL_REASONS.map(r => `<label class="chk"><input type="checkbox" name="blr" value="${r}"> ${r}</label>`).join('')}
+      <label>What happened<textarea id="blNotes" placeholder="Describe what you found"></textarea></label>
+      <label>Photos (optional)<input type="file" id="blPhotos" accept="image/*" multiple></label>
+      <div class="btns"><button class="btn pri" data-act="blsave">Add to blacklist</button><button class="btn ghost" data-open="${esc(key)}">Cancel</button></div>
+    </div>`;
+  document.getElementById('modal').classList.add('on');
+}
+// photos are shrunk on the phone before uploading (about 1600px wide), so each is a few hundred KB
+async function shrinkImage(file) {
+  const img = await createImageBitmap(file).catch(() => null);
+  if (!img) return file;
+  const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+  const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return await new Promise(r => c.toBlob(r, 'image/jpeg', 0.8));
+}
+async function uploadPhotos(id, files, existing = []) {
+  const paths = [...existing];
+  for (const f of files) {
+    const blob = await shrinkImage(f);
+    const path = `${id}/${Date.now()}-${paths.length + 1}.jpg`;
+    const { error } = await sb.storage.from('rihct-evidence').upload(path, blob, { contentType: 'image/jpeg' });
+    if (error) throw error;
+    paths.push(path);
+  }
+  if (paths.length !== existing.length) { const { error } = await sb.from('rihct_blacklist').update({ photos: paths }).eq('id', id); if (error) throw error; }
+  return paths;
+}
+async function saveBl(btn) {
+  const form = document.getElementById('blForm'), key = form.dataset.key;
+  const b = bookingsNow().find(x => bkKey(x) === key); if (!b) return;
+  const reasons = [...form.querySelectorAll('[name=blr]:checked')].map(x => x.value);
+  const notes = document.getElementById('blNotes').value.trim();
+  if (!reasons.length) { toast('Tick at least one reason.'); return; }
+  btn.disabled = true; btn.textContent = 'Saving…';
+  try {
+    const { data, error } = await sb.from('rihct_blacklist').insert({
+      name: b.name.trim(), email: b.email || null, phone: b.phone || null, bach: b.bach, start_date: b.start, end_date: b.end,
+      reasons, notes: notes || null, added_by_name: L.me || null,
+    }).select().single();
+    if (error) throw error;
+    const files = [...(document.getElementById('blPhotos').files || [])];
+    if (files.length) data.photos = await uploadPhotos(data.id, files);
+    S.blacklist = [data, ...(S.blacklist || [])]; saveCache();
+    closeModal(); ui.tab = 'blacklist'; render(); window.scrollTo(0, 0);
+    toast(`${firstName(b.name)} is on the blacklist.`);
+  } catch (e) { btn.disabled = false; btn.textContent = 'Add to blacklist'; toast('Could not save: ' + (e.message || e)); }
+}
+const photoUrls = {};
+async function loadPhotoUrls(list) {
+  const need = list.flatMap(x => x.photos || []).filter(p => !photoUrls[p]);
+  if (!need.length) return false;
+  const { data } = await sb.storage.from('rihct-evidence').createSignedUrls(need, 3600);
+  for (const d of data || []) if (d.signedUrl) photoUrls[d.path] = d.signedUrl;
+  return true;
+}
+function renderBlacklist() {
+  if (!isOwner()) return `<div class="card"><p>Not available.</p></div>`;
+  const list = S.blacklist || [];
+  loadPhotoUrls(list).then(ch => { if (ch && ui.tab === 'blacklist') render(); }).catch(() => {});
+  return `<div class="card"><div class="row"><h1>Blacklist</h1><span class="spacer"></span><button class="btn ghost" data-tab="settings">${icon('gear')} Settings</button></div>
+    <p class="sub">Guests who left a bach in a bad state. If any of them book again, their booking shows ⚠️. Only you and Steph can see this list.</p>
+    ${list.length ? list.map(x => `<div class="person blentry">
+      <div><b>${esc(x.name)}</b> <span class="blk">⚠️</span><div class="sub">${x.bach ? `Bach ${x.bach}` : ''}${x.start_date ? `, ${fmtShort(x.start_date)} to ${fmtShort(x.end_date)}` : ''} · added ${fmtStamp(x.at)}${x.added_by_name ? ' by ' + esc(x.added_by_name) : ''}</div></div>
+      ${x.email || x.phone ? `<div class="sub">${[x.email, x.phone].filter(Boolean).map(esc).join(' · ')}</div>` : ''}
+      <div><b>Reason:</b> ${esc((x.reasons || []).join(', '))}</div>
+      ${x.notes ? `<div>${esc(x.notes)}</div>` : ''}
+      ${(x.photos || []).length ? `<div class="thumbs">${x.photos.map(p => photoUrls[p] ? `<a href="${esc(photoUrls[p])}" target="_blank" rel="noopener"><img src="${esc(photoUrls[p])}" alt="Photo"></a>` : `<span class="thumbph"></span>`).join('')}</div>` : ''}
+      <div class="btns">
+        <a class="btn pri" href="${esc(blMailHref(x))}"${mailTarget}>${icon('mail')} Email to coordinator</a>
+        <button class="btn sec" data-blpdf="${x.id}">Save as PDF</button>
+        <button class="btn sec" data-blcopy="${x.id}">Copy details</button>
+        <label class="btn ghost filebtn">Add photos<input type="file" accept="image/*" multiple data-blphotos="${x.id}" hidden></label>
+        <button class="btn ghost" data-blremove="${x.id}" style="color:var(--dbl-ink)">Remove</button>
+      </div></div>`).join('') : '<p class="sub" style="margin-top:12px">Nobody yet. Open a guest\'s booking and tap ⚠️ Blacklist guest.</p>'}
+  </div>`;
+}
+// evidence report: opens a printable page; choose Save as PDF in the print screen
+async function blReport(id) {
+  const x = (S.blacklist || []).find(y => y.id === id); if (!x) return;
+  const w = window.open('', '_blank');
+  if (!w) { toast('Allow pop-ups for this app to save the report.'); return; }
+  w.document.write('<p style="font:16px system-ui;padding:20px">Preparing report…</p>');
+  try { await loadPhotoUrls([x]); } catch {}
+  const rows = [['Guest', x.name], ['Bach', x.bach], ['Stay', x.start_date ? `${fmtFull(x.start_date)} to ${fmtFull(x.end_date)}` : ''], ['Email', x.email], ['Phone', x.phone],
+    ['Reason', (x.reasons || []).join(', ')], ['What happened', x.notes], ['Reported', `${fmtStamp(x.at)}${x.added_by_name ? ' by ' + x.added_by_name : ''}`]].filter(r => r[1]);
+  w.document.open();
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Blacklist report – ${esc(x.name)}</title>
+    <style>body{font:15px/1.5 -apple-system,system-ui,sans-serif;color:#111;max-width:760px;margin:24px auto;padding:0 18px}h1{font-size:22px;margin:0 0 4px}
+    table{border-collapse:collapse;width:100%;margin:16px 0}td{border:1px solid #ccc;padding:8px;vertical-align:top}td:first-child{width:140px;font-weight:600;background:#f5f5f5}
+    img{width:100%;margin:10px 0;page-break-inside:avoid;border:1px solid #ddd}.bar{position:sticky;top:0;background:#fff;padding:8px 0}@media print{.bar{display:none}}
+    button{font:inherit;padding:10px 16px;border-radius:10px;border:0;background:#2f6fb0;color:#fff}</style></head><body>
+    <div class="bar"><button onclick="print()">Save as PDF / Print</button></div>
+    <h1>Blacklisted guest report</h1><div>RIHCT baches, Rangitoto Island · prepared ${fmtStamp(new Date().toISOString())}</div>
+    <table>${rows.map(r => `<tr><td>${esc(r[0])}</td><td>${esc(r[1]).replace(/\n/g, '<br>')}</td></tr>`).join('')}</table>
+    ${(x.photos || []).length ? `<h2 style="font-size:18px">Photos (${x.photos.length})</h2>${x.photos.map(p => photoUrls[p] ? `<img src="${esc(photoUrls[p])}">` : '').join('')}` : ''}
+    </body></html>`);
+  w.document.close();
+}
+async function blAction(el) {
+  const d = el.dataset;
+  if (d.blform) return openBlForm(d.blform);
+  if (d.blpdf) return blReport(+d.blpdf);
+  if (d.blcopy) {
+    const x = S.blacklist.find(y => y.id === +d.blcopy);
+    try { await navigator.clipboard.writeText(blText(x)); toast('Details copied.'); } catch { toast('Could not copy on this device.'); }
+    return;
+  }
+  if (d.blremove) {
+    const x = S.blacklist.find(y => y.id === +d.blremove);
+    if (!confirm(`Take ${x.name} off the blacklist? Their photos will be deleted too.`)) return;
+    if ((x.photos || []).length) await sb.storage.from('rihct-evidence').remove(x.photos);
+    const { error } = await sb.from('rihct_blacklist').delete().eq('id', x.id);
+    if (error) return toast('Could not remove: ' + error.message);
+    S.blacklist = S.blacklist.filter(y => y.id !== x.id); saveCache(); render(); toast(`${x.name} removed from the blacklist.`);
+  }
+}
 function closeModal() { document.getElementById('modal').classList.remove('on'); }
 function askBach(fileName) {
   return new Promise(resolve => {
@@ -749,6 +903,8 @@ document.addEventListener('click', async e => {
   if (e.target.closest('[data-stop]') || e.target.matches('input[type=checkbox]')) return;
   const meBtn = e.target.closest('[data-me]');
   if (meBtn) { L.me = meBtn.dataset.me; saveLocal(); render(); toast(`This phone will sign texts as ${L.me}.`); return; }
+  const blb = e.target.closest('[data-blform],[data-blpdf],[data-blcopy],[data-blremove]');
+  if (blb && isOwner()) { e.preventDefault(); await blAction(blb); return; }
   const ap = e.target.closest('[data-addphone]');
   if (ap && isOwner()) { e.preventDefault(); await savePhone(ap.dataset.addphone, !!ap.dataset.clear); return; }
   const pb = e.target.closest('[data-approve],[data-decline],[data-addcover],[data-uncover],[data-rmhelper]');
@@ -781,6 +937,8 @@ document.addEventListener('click', async e => {
     L.solo = document.getElementById('soloBox').checked; saveLocal(); render();
     toast(`Texts will be signed by ${L.me || 'you'}${L.solo ? ', on your own' : L.partner ? ' with ' + L.partner : ''}.`);
   }
+  else if (d.act === 'blsave') saveBl(el);
+  else if (d.act === 'blview') { closeModal(); ui.tab = 'blacklist'; render(); window.scrollTo(0, 0); }
   else if (d.act === 'saveregs') {
     const names = document.getElementById('regList').value.split('\n').map(regKey).filter(Boolean);
     const value = Object.fromEntries(Object.entries(S.regulars || {}).filter(([, v]) => !v));
@@ -823,6 +981,14 @@ document.addEventListener('change', async e => {
   if (e.target.id === 'soloBox') {
     const p = document.getElementById('partnerName'); if (p) p.disabled = e.target.checked;
     if (isOwner()) { L.solo = e.target.checked; saveLocal(); toast(L.solo ? 'Texts from this phone will say you are on your own.' : `Texts will mention ${partnerName()} again.`); }
+    return;
+  }
+  if (e.target.dataset?.blphotos) {
+    const id = +e.target.dataset.blphotos, x = S.blacklist.find(y => y.id === id), files = [...e.target.files];
+    if (!files.length) return;
+    toast('Uploading photos…');
+    try { x.photos = await uploadPhotos(id, files, x.photos || []); saveCache(); render(); toast('Photos added.'); }
+    catch (err) { toast('Could not upload: ' + (err.message || err)); }
     return;
   }
   if (!e.target.matches('[data-tick]')) return;
