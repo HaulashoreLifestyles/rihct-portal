@@ -51,6 +51,7 @@ const saveLocal = () => writeJSON(LOCAL, L);
 const changeFromRow = r => ({ id: r.id, at: r.at, bach: r.bach, type: r.type, name: r.name, start: r.start_date, end: r.end_date, nights: r.nights, was: r.was, detail: r.detail, source: r.source });
 
 async function loadAll() {
+  try { await flushTicks(); } catch {}
   const [snap, ticks, changes, settings] = await Promise.all([
     sb.from('rihct_snapshots').select('bach,kind,at,bookings,coverage'),
     sb.from('rihct_ticks').select('id,done_at').gte('id', addDays(todayStr(), -60)),
@@ -62,6 +63,7 @@ async function loadAll() {
   for (const r of snap.data) (snaps[r.bach] ||= {})[r.kind] = { at: r.at, bookings: r.bookings, coverage: r.coverage };
   S.snapshots = snaps;
   S.ticks = Object.fromEntries(ticks.data.map(t => [t.id, t.done_at]));
+  for (const [id, at] of Object.entries(L.pendingTicks || {})) { if (at) S.ticks[id] = at; else delete S.ticks[id]; } // not sent yet
   S.changes = changes.data.map(changeFromRow);
   const tpl = settings.data.find(x => x.key === 'template');
   S.template = tpl ? tpl.value : DEFAULT_TEMPLATE;
@@ -100,17 +102,63 @@ function subscribe() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'rihct_changes' }, queueReload)
     .subscribe();
 }
-function queueReload() { clearTimeout(reloadT); reloadT = setTimeout(async () => { try { await loadAll(); render(); } catch {} }, 600); }
+function queueReload() { clearTimeout(reloadT); reloadT = setTimeout(async () => { try { if (session?.offline) return backOnline(); await loadAll(); render(); } catch { if (online) { online = false; render(); } } }, 600); }
+
+/* ---------- staying signed in with no reception ---------- */
+// Supabase can drop the sign-in when it can't refresh it with no signal. This phone remembers who
+// signed in (L.user) and keeps showing the saved copy until the server is reachable again;
+// only a real "signed out" from the server, or tapping Sign out, shows the sign-in screen.
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+async function reachable() {
+  if (navigator.onLine === false) return false;
+  try { await withTimeout(fetch(`${SUPABASE_URL}/auth/v1/health`, { headers: { apikey: SUPABASE_KEY }, cache: 'no-store' }), 6000); return true; }
+  catch { return false; }
+}
+const offlineSession = () => L.user ? { user: L.user, offline: true } : null;
+function rememberUser(s) { if (s?.user && !s.offline) { L.user = { id: s.user.id, email: s.user.email }; saveLocal(); } }
 
 async function start() {
-  const { data } = await sb.auth.getSession();
-  session = data.session;
-  sb.auth.onAuthStateChange((_e, s) => { const was = !!session; session = s; if (!!s !== was) boot(); });
+  let s = null;
+  try { s = (await withTimeout(sb.auth.getSession(), 8000)).data.session; } catch {}
+  if (s) { session = s; rememberUser(s); }
+  else if (L.user && !(await reachable())) { session = offlineSession(); online = false; }
+  else session = null;
+  sb.auth.onAuthStateChange(async (ev, s) => {
+    if (s) { const was = session; session = s; rememberUser(s); if (!was || was.offline) boot(); return; }
+    if (!session) return;
+    if (!signingOut && L.user && !(await reachable())) { session = offlineSession(); online = false; render(); return; } // no signal: stay in
+    session = null; boot();
+  });
   boot();
 }
+let signingOut = false;
+// back in range: sign-in refreshed, saved ticks sent, bookings reloaded
+async function backOnline() {
+  if (!member && !session?.offline) return;
+  if (session?.offline) {
+    let s = null; try { s = (await withTimeout(sb.auth.getSession(), 8000)).data.session; } catch {}
+    if (s) { session = s; rememberUser(s); boot(); }
+    else if (await reachable()) { session = null; boot(); } // the sign-in has really expired
+    return;
+  }
+  queueReload();
+}
+window.addEventListener('online', () => setTimeout(backOnline, 1500));
+setInterval(() => { if (Object.keys(L.pendingTicks || {}).length || !online) backOnline(); }, 60000);
+
+async function flushTicks() {
+  const P = L.pendingTicks || {};
+  for (const [id, at] of Object.entries(P)) {
+    const r = at ? await sb.from('rihct_ticks').upsert({ id, done_at: at, done_by: session?.user?.id }) : await sb.from('rihct_ticks').delete().eq('id', id);
+    if (r.error) throw r.error;
+    delete P[id]; L.pendingTicks = P; saveLocal();
+  }
+}
+
 async function boot() {
   if (!session) { member = null; render(); return; }
   try {
+    if (session.offline) throw new Error('offline');
     const { data, error } = await sb.from('rihct_members').select('user_id,role').eq('user_id', session.user.id).maybeSingle();
     if (error) throw error;
     member = !!data;
@@ -319,7 +367,7 @@ function render() {
   if (member == null) { m.innerHTML = `<div class="card"><p class="sub">Loading…</p></div>`; return; }
   if (!isOwner() && !coverNow() && ui.tab !== 'settings') { m.innerHTML = renderNotCovering(); return; }
   const B = bookingsNow();
-  const offline = !online ? `<div class="banner">${icon('info')} Offline. Showing the copy saved on this phone${S.loadedAt ? ' from ' + fmtStamp(S.loadedAt) : ''}.</div>` : '';
+  const offline = !online ? `<div class="banner">${icon('info')} No signal. Showing the copy saved on this phone${S.loadedAt ? ' from ' + fmtStamp(S.loadedAt) : ''}.${Object.keys(L.pendingTicks || {}).length ? ` ${Object.keys(L.pendingTicks).length} tick${Object.keys(L.pendingTicks).length > 1 ? 's' : ''} will sync when you're back in range.` : ' Ticks you make will sync when you\'re back in range.'}</div>` : '';
   if (!Object.keys(S.snapshots).length && ui.tab !== 'settings') { m.innerHTML = offline + renderWelcome(); return; }
   m.innerHTML = offline + ({ today: renderToday, calendar: renderCalendar, todos: renderTodos, changes: renderChanges, settings: renderSettings }[ui.tab])(B);
   if (ui.tab === 'changes' && S.changes.length) { L.seenChangeId = S.changes[0].id; saveLocal(); setTimeout(renderNav, 1500); }
@@ -743,7 +791,7 @@ document.addEventListener('click', async e => {
     const b = bookingsNow().find(x => bkKey(x) === d.reg);
     if (b) { const now = !isRegular(b); await saveRegulars({ ...(S.regulars || {}), [regKey(b.name)]: now }, now ? `${firstName(b.name)} is now a regular ★` : `${firstName(b.name)} is no longer a regular.`); openBooking(d.reg); }
   }
-  else if (d.act === 'signout') { await sb.auth.signOut(); role = 'owner'; cover = []; delete L.role; delete L.cover; saveLocal(); S = { snapshots: {}, ticks: {}, changes: [], template: DEFAULT_TEMPLATE }; saveCache(); ui.tab = 'today'; }
+  else if (d.act === 'signout') { signingOut = true; delete L.user; delete L.pendingTicks; saveLocal(); await sb.auth.signOut().catch(() => {}); session = null; member = null; signingOut = false; role = 'owner'; cover = []; delete L.role; delete L.cover; saveLocal(); S = { snapshots: {}, ticks: {}, changes: [], template: DEFAULT_TEMPLATE }; saveCache(); ui.tab = 'today'; }
   else if (d.act === 'recheck') boot();
   else if (d.act === 'alertsOn') enableAlerts(el);
   else if (d.act === 'alertsOff') disableAlerts();
@@ -780,10 +828,12 @@ document.addEventListener('change', async e => {
   if (!e.target.matches('[data-tick]')) return;
   const id = e.target.dataset.tick, on = e.target.checked;
   e.target.closest('.task').classList.toggle('done', on);
-  if (on) S.ticks[id] = new Date().toISOString(); else delete S.ticks[id];
+  const at = on ? new Date().toISOString() : null;
+  if (on) S.ticks[id] = at; else delete S.ticks[id];
   saveCache();
-  const r = on ? await sb.from('rihct_ticks').upsert({ id, done_by: session?.user?.id }) : await sb.from('rihct_ticks').delete().eq('id', id);
-  if (r.error) toast('Not saved (offline?). It will show on this phone only.');
+  L.pendingTicks = { ...(L.pendingTicks || {}), [id]: at }; saveLocal();
+  try { if (session?.offline) throw new Error('offline'); await withTimeout(flushTicks(), 10000); }
+  catch { online = false; toast("No signal. Saved on this phone, and it'll sync when you're back in range."); renderNav(); }
 });
 document.getElementById('uploadBtn').addEventListener('click', () => document.getElementById('file').click());
 document.getElementById('file').addEventListener('change', e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) importFiles(f); });
@@ -811,7 +861,7 @@ if (location.hash === '#changes') ui.tab = 'changes';
 // open straight to the saved copy if this phone was signed in last time (no sign-in flash while we check)
 try {
   const stored = JSON.parse(localStorage.getItem('sb-vszmctacjjcuzxhnylof-auth-token') || 'null');
-  if (stored?.user) { session = stored; online = true; if (Object.keys(S.snapshots || {}).length) member = true; }
+  if (stored?.user || L.user) { session = stored?.user ? stored : offlineSession(); online = true; if (Object.keys(S.snapshots || {}).length) member = true; }
 } catch {}
 render();
 start();
