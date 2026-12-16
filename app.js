@@ -75,6 +75,8 @@ async function loadAll() {
   S.regulars = regs ? regs.value : {};
   if (isOwner()) { const bl = await sb.from('rihct_blacklist').select('*').order('at', { ascending: false }); if (!bl.error) S.blacklist = bl.data; }
   else S.blacklist = [];
+  const gn = await sb.from('rihct_guest_notes').select('*').order('at', { ascending: false });
+  if (!gn.error) S.guestNotes = gn.data;
   if (!L.started) { L.started = true; L.seenChangeId = S.changes[0]?.id || 0; saveLocal(); } // first sign-in on this device: start fresh
   S.loadedAt = new Date().toISOString();
   online = true;
@@ -326,7 +328,8 @@ const partnerName = () => isOwner() ? (PEOPLE.find(p => p !== myName()) || PEOPL
 const bachWords = b => b.baches && b.baches.length > 1 ? b.baches.slice(0, -1).join(', ') + ' and ' + b.baches.at(-1) : String(b.bach);
 function smsText(b, kind = isRegular(b) ? 'regular' : 'checkin') {
   const multi = b.baches && b.baches.length > 1;
-  return tplFor(b, kind).replace(/\bBach \{bach\}/g, multi ? 'Baches {bach}' : 'Bach {bach}').replaceAll('{bach}', bachWords(b))
+  const extra = [...new Set(gnPrior(b).map(n => (n.text_line || '').trim()).filter(Boolean))].join(' ');
+  return (tplFor(b, kind) + (extra ? '\n\n' + extra : '')).replace(/\bBach \{bach\}/g, multi ? 'Baches {bach}' : 'Bach {bach}').replaceAll('{bach}', bachWords(b))
     .replaceAll('{me}', myName()).replaceAll('{partner}', partnerName())
     .replaceAll('{first}', firstName(b.name)).replaceAll('{name}', b.name)
     .replaceAll('{bach}', b.bach).replaceAll('{day}', fmtLong(b.start).replace(',', ''))
@@ -371,7 +374,7 @@ function render() {
   const B = bookingsNow();
   const offline = !online ? `<div class="banner">${icon('info')} No signal. Showing the copy saved on this phone${S.loadedAt ? ' from ' + fmtStamp(S.loadedAt) : ''}.${Object.keys(L.pendingTicks || {}).length ? ` ${Object.keys(L.pendingTicks).length} tick${Object.keys(L.pendingTicks).length > 1 ? 's' : ''} will sync when you're back in range.` : ' Ticks you make will sync when you\'re back in range.'}</div>` : '';
   if (!Object.keys(S.snapshots).length && ui.tab !== 'settings') { m.innerHTML = offline + renderWelcome(); return; }
-  m.innerHTML = offline + ({ today: renderToday, calendar: renderCalendar, todos: renderTodos, changes: renderChanges, settings: renderSettings, blacklist: renderBlacklist }[ui.tab])(B);
+  m.innerHTML = offline + ({ today: renderToday, calendar: renderCalendar, todos: renderTodos, changes: renderChanges, settings: renderSettings, blacklist: renderBlacklist, guestnotes: renderGuestNotes }[ui.tab])(B);
   if (ui.tab === 'changes' && S.changes.length) { L.seenChangeId = S.changes[0].id; saveLocal(); setTimeout(renderNav, 1500); }
 }
 
@@ -411,19 +414,20 @@ function renderWelcome() {
 function taskHTML(t) {
   const done = !!S.ticks[t.id];
   const cb = `<input type="checkbox" data-tick="${esc(t.id)}" ${done ? 'checked' : ''} aria-label="Done">`;
+  if (t.kind === 'remind') return `<div class="task remind ${done ? 'done' : ''}">${cb}<span class="bell">🔔</span><div class="txt" data-open="${esc(bkKey(t.b))}">${t.leaving ? 'Before they leave, remind' : 'Remind'} <b>${esc(firstName(t.b.name))}</b> (Bach ${t.b.bach}): ${esc(t.text)}</div></div>`;
   if (t.kind === 'text') {
     const b = t.b;
     const ph = b.phone ? `<span class="phone">(${esc(b.phone)})</span>` : `<span class="warn">${b.email ? 'no phone, can email' : 'no phone or email'}</span>`;
     const reg = isRegular(b);
     const act = b.phone ? `<a class="act" href="${esc(smsHref(b))}" data-stop>${icon('send')}${reg ? 'Welcome' : 'Text'}</a>`
       : b.email ? `<a class="act" href="${esc(mailHref(b))}"${mailTarget} data-stop>${icon('mail')}Email</a>` : '';
-    return `<div class="task text ${done ? 'done' : ''}">${cb}${icon('send')}<div class="txt" data-open="${esc(bkKey(b))}">Send ${reg ? 'welcome-back ' : ''}text to <b>${esc(b.name)}</b>${reg ? ' <span class="star" title="Regular">★</span>' : ''}${blBadge(b)} ${ph} checking-in to <b>${b.baches?.length > 1 ? 'Baches' : 'Bach'} ${bachWords(b)}</b></div>${act}</div>`;
+    return `<div class="task text ${done ? 'done' : ''}">${cb}${icon('send')}<div class="txt" data-open="${esc(bkKey(b))}">Send ${reg ? 'welcome-back ' : ''}text to <b>${esc(b.name)}</b>${reg ? ' <span class="star" title="Regular">★</span>' : ''}${blBadge(b)}${gnBadge(b)} ${ph} checking-in to <b>${b.baches?.length > 1 ? 'Baches' : 'Bach'} ${bachWords(b)}</b></div>${act}</div>`;
   }
   const map = { clean: ['clean', 'spark', 'Clean'], turn: ['turn', 'turn', 'Turnover'], dbl: ['dbl', 'bolt', 'Double Turnover'] }[t.kind];
   return `<div class="task ${map[0]} ${done ? 'done' : ''}">${cb}${icon(map[1])}<div class="txt">${map[2]}</div><span class="where">${bachList(t.baches)}</span></div>`;
 }
 function dayBlock(date, B, opts = {}) {
-  const ts = tasksFor(date, B);
+  const ts = tasksForApp(date, B);
   if (!ts.length && !opts.showEmpty) return '';
   const isToday = date === todayStr();
   return `<div class="day ${isToday ? 'today' : ''}"><h3>${opts.title || fmtLong(date)}${isToday && !opts.title ? ' · Today' : ''}</h3>
@@ -455,7 +459,7 @@ function renderToday(B) {
     }
     if (b.blocked) return `<div class="tn cblk" data-open="${esc(bkKey(b))}"><div class="b">Bach ${bach}</div><div class="n">Blocked</div><div class="m">until ${fmtDay(b.end)}</div></div>`;
     const night = diffDays(b.start, t) + 1, g = guestsOf(b);
-    return `<div class="tn ${BACH_CLASS[bach]}" data-open="${esc(bkKey(b))}" style="cursor:pointer"><div class="b">Bach ${bach}</div><div class="n">${esc(b.name)}${blBadge(b)}</div>
+    return `<div class="tn ${BACH_CLASS[bach]}" data-open="${esc(bkKey(b))}" style="cursor:pointer"><div class="b">Bach ${bach}</div><div class="n">${esc(b.name)}${blBadge(b)}${gnBadge(b)}</div>
       <div class="m">Night ${night} of ${b.nights}${g != null ? ` · ${g} guest${g === 1 ? '' : 's'}` : ''} · leaves ${fmtDay(b.end)}</div></div>`;
   }).join('');
   const who = L.me ? '' : isOwner()
@@ -474,7 +478,7 @@ function renderToday(B) {
 
 function weekSection(title, from, B, open) {
   const days = [...Array(7)].map((_, i) => addDays(from, i));
-  const count = days.reduce((n, d) => n + tasksFor(d, B).length, 0);
+  const count = days.reduce((n, d) => n + tasksForApp(d, B).length, 0);
   const body = days.map(d => dayBlock(d, B)).join('') || `<div class="empty">No to-dos this week.</div>`;
   return `<details class="card week" ${open ? 'open' : ''}><summary><h2>${title}</h2><span class="sub">(${count} task${count === 1 ? '' : 's'})</span>${icon('down', 'chev')}</summary>${body}</details>`;
 }
@@ -559,7 +563,7 @@ function renderChanges() {
   const seen = L.seenChangeId || 0;
   const rows = S.changes.map(c => {
     const label = { new: 'NEW', cancelled: 'CANCELLED', moved: 'MOVED', updated: 'UPDATED' }[c.type];
-    let what = `Bach ${c.bach}, ${esc(c.name)}${c.type !== 'cancelled' ? blBadge({ name: c.name }, true) : ''}, ${fmtShort(c.start)} to ${fmtShort(c.end)}`;
+    let what = `Bach ${c.bach}, ${esc(c.name)}${c.type !== 'cancelled' ? blBadge({ name: c.name }, true) + gnBadge({ name: c.name, start: c.start }) : ''}, ${fmtShort(c.start)} to ${fmtShort(c.end)}`;
     if (c.type === 'moved' && c.was) what = `Bach ${c.bach}, ${esc(c.name)}, was ${fmtShort(c.was.start)} to ${fmtShort(c.was.end)}, now ${fmtShort(c.start)} to ${fmtShort(c.end)}`;
     if (c.type === 'updated') what += `: ${esc(c.detail)}`;
     const lbl = c.type === 'updated' && /^details added/.test(c.detail || '') ? 'DETAILS' : label;
@@ -638,6 +642,8 @@ function renderSettings() {
     <div class="btns"><button class="btn pri" data-act="saveregs">Save regulars</button></div>
   </div>
   <div class="card"><h2>Phone alerts</h2><div id="alertBox" class="sub">${alertStatusHTML()}</div></div>
+  <div class="card"><div class="row"><h2>Guest notes</h2><span class="spacer"></span><button class="btn sec" data-tab="guestnotes">Open (${(S.guestNotes || []).length})</button></div>
+    <p class="sub">Reminders for guests who slipped up last time, like leaving rubbish. Not as serious as the blacklist.</p></div>
   <div class="card"><div class="row"><h2>Blacklist</h2><span class="spacer"></span><button class="btn sec" data-tab="blacklist">Open (${(S.blacklist || []).length})</button></div>
     <p class="sub">Guests who left a bach in a bad state, with photos and a report you can send to the booking coordinator.</p></div>
   ${thisPhoneHTML()}
@@ -661,7 +667,7 @@ function openBooking(key) {
         <div class="s" style="color:var(--ink)">${fmtFull(b.start)} → ${fmtFull(b.end)} (${b.nights} night${b.nights > 1 ? 's' : ''})</div></div>
       ${b.blocked ? `<p class="sub" style="margin-top:16px">These dates are blocked on Holiday Houses.</p>` : `
       <div class="grid2">
-        ${kv('user', 'Guest Name', esc(b.name) + (isRegular(b) ? ' <span class="star">★ Regular</span>' : '') + blBadge(b, true))}
+        ${kv('user', 'Guest Name', esc(b.name) + (isRegular(b) ? ' <span class="star">★ Regular</span>' : '') + blBadge(b, true) + gnBadge(b, true))}
         ${kv('users', 'Guests', g != null ? `${g} (Adults: ${b.adults || 0}, Children: ${b.children || 0})` : '')}
         ${kv('mail', 'Email', b.email ? `<a href="mailto:${esc(b.email)}">${esc(b.email)}</a>` : '')}
         ${kv('phone', 'Phone', b.phone ? `<a href="tel:${esc(b.phone)}">${esc(b.phoneRaw || b.phone)}</a>` : '')}
@@ -674,7 +680,9 @@ function openBooking(key) {
       ${b.email ? `<div class="btns"><a class="btn sec" href="${esc(mailHref(b, 'checkin'))}"${mailTarget}>${icon('mail')} Email check-in text</a><a class="btn sec" href="${esc(mailHref(b, 'regular'))}"${mailTarget}>${icon('mail')} Email welcome-back text</a></div>` : ''}
       ${b.phoneManual && isOwner() ? `<p class="sub">Phone number added by hand. <a href="#" data-addphone="${esc(key)}" data-clear="1">Remove it</a></p>` : ''}
       ${!isOwner() ? '' : `<div class="btns"><button class="btn ghost" data-reg="${esc(key)}">${isRegular(b) ? '☆ Not a regular' : '★ Mark as a regular'}</button>
-        ${blFind(b) ? `<button class="btn ghost bl" data-act="blview">⚠️ View blacklist entry</button>` : `<button class="btn ghost bl" data-blform="${esc(key)}">⚠️ Blacklist guest</button>`}</div>`}`}
+        ${blFind(b) ? `<button class="btn ghost bl" data-act="blview">⚠️ View blacklist entry</button>` : `<button class="btn ghost bl" data-blform="${esc(key)}">⚠️ Blacklist guest</button>`}
+        <button class="btn ghost" data-gnform="${esc(key)}">🔔 Add a note for next time</button></div>`}
+      ${gnSheetHTML(b, key)}`}
       ${b.notes ? `<div class="notes" style="margin-top:18px"><div class="kv">${icon('info')}<div><div class="k">Notes</div><div class="v" style="font-size:15px">${esc(b.notes)}</div></div></div></div>` : ''}
     </div>`;
   document.getElementById('modal').classList.add('on');
@@ -782,16 +790,16 @@ async function shrinkImage(file) {
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   return await new Promise(r => c.toBlob(r, 'image/jpeg', 0.8));
 }
-async function uploadPhotos(id, files, existing = []) {
+async function uploadPhotos(id, files, existing = [], table = 'rihct_blacklist', prefix = '') {
   const paths = [...existing];
   for (const f of files) {
     const blob = await shrinkImage(f);
-    const path = `${id}/${Date.now()}-${paths.length + 1}.jpg`;
+    const path = `${prefix}${id}/${Date.now()}-${paths.length + 1}.jpg`;
     const { error } = await sb.storage.from('rihct-evidence').upload(path, blob, { contentType: 'image/jpeg' });
     if (error) throw error;
     paths.push(path);
   }
-  if (paths.length !== existing.length) { const { error } = await sb.from('rihct_blacklist').update({ photos: paths }).eq('id', id); if (error) throw error; }
+  if (paths.length !== existing.length) { const { error } = await sb.from(table).update({ photos: paths }).eq('id', id); if (error) throw error; }
   return paths;
 }
 async function saveBl(btn) {
@@ -883,6 +891,126 @@ async function blAction(el) {
     S.blacklist = S.blacklist.filter(y => y.id !== x.id); saveCache(); render(); toast(`${x.name} removed from the blacklist.`);
   }
 }
+/* ---------- guest notes: reminders for next time (owners add; helpers see the reminders) ---------- */
+const GN_ISSUES = {
+  'Left rubbish': { remind: 'all rubbish goes back on the ferry with them', line: "Just a reminder that there's no rubbish collection on the island, so all rubbish needs to go back with you when you leave." },
+  'Left it untidy': { remind: 'leave the bach clean and tidy', line: 'Just a reminder to leave the bach clean and tidy when you head off, thank you.' },
+  'Extra guests': { remind: 'only the number of guests on the booking', line: 'Just a reminder that only the number of guests on the booking can stay at the bach.' },
+  'Late checkout': { remind: 'check-out time', line: 'Just a reminder to be packed up and out by check-out time on your last day.' },
+  'Other': { remind: '', line: '' },
+};
+function gnFor(b) {
+  if (!b || b.blocked || !b.name) return [];
+  const n = regKey(b.name), e = (b.email || '').trim().toLowerCase(), ph = digits(b.phone);
+  return (S.guestNotes || []).filter(x => (n && regKey(x.name) === n) || (e && (x.email || '').toLowerCase() === e) || (ph.length >= 7 && digits(x.phone) === ph));
+}
+// notes from an earlier stay: these drive the reminders and the extra line in the text
+const gnPrior = b => gnFor(b).filter(x => !x.start_date || !b.start || x.start_date < b.start);
+const gnBadge = (b, long) => { const n = gnFor(b).length; return n ? ` <span class="gnb" title="Guest note">🔔${long ? ` Note${n > 1 ? ` (${n})` : ''}` : n > 1 ? n : ''}</span>` : ''; };
+function tasksForApp(date, B) {
+  const ts = tasksFor(date, B);
+  for (const b of B) {
+    if (b.blocked || !b.name) continue;
+    const isIn = b.start === date, isLeaving = addDays(b.end, -1) === date && b.end > addDays(b.start, 1);
+    if (!isIn && !isLeaving) continue;
+    const prior = gnPrior(b); if (!prior.length) continue;
+    const text = [...new Set(prior.map(x => x.remind || x.issue))].join('; ');
+    ts.push({ id: `${date}|remind|${b.bach}|${normName(b.name)}`, kind: 'remind', b, text, leaving: !isIn });
+  }
+  return ts;
+}
+function gnSheetHTML(b, key) {
+  const list = gnFor(b); if (!list.length) return '';
+  return `<div class="gnbox"><div class="k">🔔 Guest notes</div>
+    ${list.map(x => `<div class="gnitem"><b>${esc(x.issue)}</b>${x.start_date ? ` · Bach ${x.bach}, ${fmtShort(x.start_date)}` : ''}${x.remind ? `<div>Remind them: ${esc(x.remind)}</div>` : ''}${x.notes ? `<div class="sub">${esc(x.notes)}</div>` : ''}${isOwner() && (x.photos || []).length ? `<div class="sub">${x.photos.length} photo${x.photos.length > 1 ? 's' : ''} on the Guest notes page</div>` : ''}</div>`).join('')}
+    ${isOwner() ? `<div class="btns"><button class="btn ghost" data-tab="guestnotes">Open Guest notes</button>${blFind(b) ? '' : `<button class="btn ghost bl" data-gnpromote="${esc(key)}">⚠️ Move to blacklist</button>`}</div>` : ''}</div>`;
+}
+function openGnForm(key) {
+  const b = bookingsNow().find(x => bkKey(x) === key); if (!b) return;
+  const n = gnFor(b).length;
+  document.getElementById('sheet').innerHTML = `
+    <div class="sh"><span class="bell">🔔</span><h2>Note for next time</h2><button class="iconbtn" data-act="close" aria-label="Close">${icon('x')}</button></div>
+    <div class="bd" id="gnForm" data-key="${esc(key)}">
+      <p><b>${esc(b.name)}</b>, Bach ${b.bach}, ${fmtShort(b.start)} to ${fmtShort(b.end)}${n ? ` · <span class="gnb">this will be note ${n + 1}</span>` : ''}</p>
+      <h3 class="ph">What happened</h3>
+      <div class="seg wrap">${Object.keys(GN_ISSUES).map((k, i) => `<button type="button" data-gnissue="${k}" class="${i === 0 ? 'on' : ''}">${k}</button>`).join('')}</div>
+      <label>Reminder for us next time<input id="gnRemind" value="${esc(GN_ISSUES['Left rubbish'].remind)}"></label>
+      <label>Line added to their check-in text<textarea id="gnLine">${esc(GN_ISSUES['Left rubbish'].line)}</textarea></label>
+      <label>Details (optional)<textarea id="gnNotes" placeholder="What you found"></textarea></label>
+      <label>Photos (optional)<input type="file" id="gnPhotos" accept="image/*" multiple></label>
+      <div class="btns"><button class="btn pri" data-act="gnsave">Save note</button><button class="btn ghost" data-open="${esc(key)}">Cancel</button></div>
+    </div>`;
+  document.getElementById('modal').classList.add('on');
+}
+async function saveGn(btn) {
+  const form = document.getElementById('gnForm'), key = form.dataset.key;
+  const b = bookingsNow().find(x => bkKey(x) === key); if (!b) return;
+  const issue = form.querySelector('[data-gnissue].on')?.dataset.gnissue || 'Other';
+  btn.disabled = true; btn.textContent = 'Saving…';
+  try {
+    const { data, error } = await sb.from('rihct_guest_notes').insert({
+      name: b.name.trim(), email: b.email || null, phone: b.phone || null, bach: b.bach, start_date: b.start, end_date: b.end, issue,
+      remind: document.getElementById('gnRemind').value.trim() || null, text_line: document.getElementById('gnLine').value.trim() || null,
+      notes: document.getElementById('gnNotes').value.trim() || null, added_by_name: L.me || null,
+    }).select().single();
+    if (error) throw error;
+    const files = [...(document.getElementById('gnPhotos').files || [])];
+    if (files.length) data.photos = await uploadPhotos(data.id, files, [], 'rihct_guest_notes', 'notes/');
+    S.guestNotes = [data, ...(S.guestNotes || [])]; saveCache(); render(); openBooking(key);
+    toast(`Saved. You'll get a reminder next time ${firstName(b.name)} books.`);
+  } catch (e) { btn.disabled = false; btn.textContent = 'Save note'; toast('Could not save: ' + (e.message || e)); }
+}
+async function promoteGn(key) {
+  const b = bookingsNow().find(x => bkKey(x) === key); if (!b) return;
+  const list = gnFor(b);
+  if (!confirm(`Move ${b.name.trim()} to the blacklist? Their ${list.length} note${list.length > 1 ? 's' : ''} and photos go with them.`)) return;
+  const first = list[list.length - 1];
+  const { data, error } = await sb.from('rihct_blacklist').insert({
+    name: b.name.trim(), email: b.email || first.email, phone: b.phone || first.phone, bach: first.bach, start_date: first.start_date, end_date: first.end_date,
+    reasons: [...new Set(list.map(x => x.issue))],
+    notes: list.slice().reverse().map(x => `${x.start_date ? fmtFull(x.start_date) + ', Bach ' + x.bach + ': ' : ''}${x.issue}${x.notes ? ' – ' + x.notes : ''}`).join('\n'),
+    photos: list.flatMap(x => x.photos || []), added_by_name: L.me || null,
+  }).select().single();
+  if (error) return toast('Could not move: ' + error.message);
+  await sb.from('rihct_guest_notes').delete().in('id', list.map(x => x.id));
+  S.blacklist = [data, ...(S.blacklist || [])]; S.guestNotes = (S.guestNotes || []).filter(x => !list.includes(x)); saveCache();
+  closeModal(); ui.tab = 'blacklist'; render(); window.scrollTo(0, 0); toast(`${firstName(b.name)} is now on the blacklist.`);
+}
+function renderGuestNotes() {
+  if (!isOwner()) return `<div class="card"><p>Not available.</p></div>`;
+  const list = S.guestNotes || [];
+  loadPhotoUrls(list).then(ch => { if (ch && ui.tab === 'guestnotes') render(); }).catch(() => {});
+  return `<div class="card"><div class="row"><h1>Guest notes</h1><span class="spacer"></span><button class="btn ghost" data-tab="settings">${icon('gear')} Settings</button></div>
+    <p class="sub">Reminders for guests who slipped up last time. When they book again they show 🔔, you get reminder to-dos on their check-in day and the day before they leave, and the line below is added to their check-in text.</p>
+    ${list.length ? list.map(x => `<div class="person">
+      <div><b>${esc(x.name)}</b> <span class="gnb">🔔</span><div class="sub">${x.bach ? `Bach ${x.bach}` : ''}${x.start_date ? `, ${fmtShort(x.start_date)} to ${fmtShort(x.end_date)}` : ''} · added ${fmtStamp(x.at)}${x.added_by_name ? ' by ' + esc(x.added_by_name) : ''}</div></div>
+      <div><b>${esc(x.issue)}</b>${x.remind ? `: remind them ${esc(x.remind)}` : ''}</div>
+      ${x.text_line ? `<div class="sub">Added to their text: "${esc(x.text_line)}"</div>` : ''}
+      ${x.notes ? `<div>${esc(x.notes)}</div>` : ''}
+      ${(x.photos || []).length ? `<div class="thumbs">${x.photos.map(p => photoUrls[p] ? `<a href="${esc(photoUrls[p])}" target="_blank" rel="noopener"><img src="${esc(photoUrls[p])}" alt="Photo"></a>` : `<span class="thumbph"></span>`).join('')}</div>` : ''}
+      <div class="btns"><label class="btn ghost filebtn">Add photos<input type="file" accept="image/*" multiple data-gnphotos="${x.id}" hidden></label>
+        <button class="btn ghost" data-gnremove="${x.id}" style="color:var(--dbl-ink)">Remove note</button></div></div>`).join('') : '<p class="sub" style="margin-top:12px">No notes yet. Open a guest\'s booking and tap 🔔 Add a note for next time.</p>'}
+  </div>`;
+}
+async function gnAction(el) {
+  const d = el.dataset;
+  if (d.gnform) return openGnForm(d.gnform);
+  if (d.gnpromote) return promoteGn(d.gnpromote);
+  if (d.gnissue) {
+    el.parentElement.querySelectorAll('[data-gnissue]').forEach(x => x.classList.toggle('on', x === el));
+    const t = GN_ISSUES[d.gnissue];
+    document.getElementById('gnRemind').value = t.remind; document.getElementById('gnLine').value = t.line;
+    return;
+  }
+  if (d.gnremove) {
+    const x = S.guestNotes.find(y => y.id === +d.gnremove);
+    if (!confirm(`Remove this note about ${x.name}?`)) return;
+    if ((x.photos || []).length) await sb.storage.from('rihct-evidence').remove(x.photos);
+    const { error } = await sb.from('rihct_guest_notes').delete().eq('id', x.id);
+    if (error) return toast('Could not remove: ' + error.message);
+    S.guestNotes = S.guestNotes.filter(y => y.id !== x.id); saveCache(); render(); toast('Note removed.');
+  }
+}
 function closeModal() { document.getElementById('modal').classList.remove('on'); }
 function askBach(fileName) {
   return new Promise(resolve => {
@@ -903,6 +1031,8 @@ document.addEventListener('click', async e => {
   if (e.target.closest('[data-stop]') || e.target.matches('input[type=checkbox]')) return;
   const meBtn = e.target.closest('[data-me]');
   if (meBtn) { L.me = meBtn.dataset.me; saveLocal(); render(); toast(`This phone will sign texts as ${L.me}.`); return; }
+  const gnb = e.target.closest('[data-gnform],[data-gnpromote],[data-gnissue],[data-gnremove]');
+  if (gnb && isOwner()) { e.preventDefault(); await gnAction(gnb); return; }
   const blb = e.target.closest('[data-blform],[data-blpdf],[data-blcopy],[data-blremove]');
   if (blb && isOwner()) { e.preventDefault(); await blAction(blb); return; }
   const ap = e.target.closest('[data-addphone]');
@@ -938,6 +1068,7 @@ document.addEventListener('click', async e => {
     toast(`Texts will be signed by ${L.me || 'you'}${L.solo ? ', on your own' : L.partner ? ' with ' + L.partner : ''}.`);
   }
   else if (d.act === 'blsave') saveBl(el);
+  else if (d.act === 'gnsave') saveGn(el);
   else if (d.act === 'blview') { closeModal(); ui.tab = 'blacklist'; render(); window.scrollTo(0, 0); }
   else if (d.act === 'saveregs') {
     const names = document.getElementById('regList').value.split('\n').map(regKey).filter(Boolean);
@@ -981,6 +1112,14 @@ document.addEventListener('change', async e => {
   if (e.target.id === 'soloBox') {
     const p = document.getElementById('partnerName'); if (p) p.disabled = e.target.checked;
     if (isOwner()) { L.solo = e.target.checked; saveLocal(); toast(L.solo ? 'Texts from this phone will say you are on your own.' : `Texts will mention ${partnerName()} again.`); }
+    return;
+  }
+  if (e.target.dataset?.gnphotos) {
+    const id = +e.target.dataset.gnphotos, x = S.guestNotes.find(y => y.id === id), files = [...e.target.files];
+    if (!files.length) return;
+    toast('Uploading photos…');
+    try { x.photos = await uploadPhotos(id, files, x.photos || [], 'rihct_guest_notes', 'notes/'); saveCache(); render(); toast('Photos added.'); }
+    catch (err) { toast('Could not upload: ' + (err.message || err)); }
     return;
   }
   if (e.target.dataset?.blphotos) {
