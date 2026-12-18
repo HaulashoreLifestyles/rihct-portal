@@ -73,6 +73,8 @@ async function loadAll() {
   S.phones = phs ? phs.value : {};
   const regs = settings.data.find(x => x.key === 'regulars');
   S.regulars = regs ? regs.value : {};
+  const rets = settings.data.find(x => x.key === 'returning');
+  S.returning = rets ? rets.value : {};
   if (isOwner()) { const bl = await sb.from('rihct_blacklist').select('*').order('at', { ascending: false }); if (!bl.error) S.blacklist = bl.data; }
   else S.blacklist = [];
   const gn = await sb.from('rihct_guest_notes').select('*').order('at', { ascending: false });
@@ -85,9 +87,14 @@ async function loadAll() {
 
 // phone numbers typed into the app for guests whose CSV row has none
 const phoneKey = b => `${b.bach}|${b.start}|${regKey(b.name)}`;
+let _bk = null;
+const resetBookings = () => { _bk = null; };
 function bookingsNow() {
+  if (_bk && _bk.snaps === S.snapshots && _bk.phones === S.phones) return _bk.list;
   const P = S.phones || {};
-  return allBookings(S.snapshots).map(b => !b.phone && P[phoneKey(b)] ? { ...b, phone: P[phoneKey(b)], phoneRaw: P[phoneKey(b)], phoneManual: true } : b);
+  const list = allBookings(S.snapshots).map(b => !b.phone && P[phoneKey(b)] ? { ...b, phone: P[phoneKey(b)], phoneRaw: P[phoneKey(b)], phoneManual: true } : b);
+  _bk = { snaps: S.snapshots, phones: S.phones, list };
+  return list;
 }
 async function loadPeople() {
   const [m, r, c] = await Promise.all([
@@ -314,19 +321,55 @@ function isRegular(b) {
   if (v !== undefined) return !!v;
   return /\b(VIP|repeat|regular)/i.test(b.notes || '');
 }
-const baseTpl = (bach, kind) => kind === 'regular' ? ((S.templates || {}).regular || DEFAULT_REGULAR)
-  : ((S.templates || {})[bach] || S.template || DEFAULT_TEMPLATE);
+// "Been before": same bach again, or back on the island at a bach that's new to them
+const DEFAULT_RET = {
+  same: {
+    ib: "Kia ora {first}, it's {me} from Rangitoto. Great to see you booked in with us again at Bach {bach}! You'll know the ropes by now, but if you'd like a refresher on anything, or need a hand when you arrive, just give us a shout. Let me know roughly when you're arriving. See you soon!",
+    52: "Kia ora {first}, it's {me} from Rangitoto. Great to see you booked in again at Bach 52! You'll know the ropes by now, but {partner} and I are on the island if you need anything, so just text me on this number. Enjoy your stay!",
+  },
+  other: {
+    ib: "Kia ora {first}, it's {me} from Rangitoto. Lovely to have you back on the island! This time you're at Bach {bach} in Islington Bay, so a few things are different. Check-in is from 12pm. From the ferry it's about a 1.5-hour walk along the road towards Islington Bay, or by water taxi or boat you'll likely be dropped at Islington Bay wharf, 2 minutes from the bach. Once you've settled in, {partner} or I will pop over and show you how the off-grid systems work here. Let me know roughly when you're arriving. Safe travels!",
+    52: "Kia ora {first}, it's {me} from Rangitoto. Lovely to have you back on the island! This time you're at Bach 52, a 5-minute walk from Rangitoto Wharf, and you'll have been sent all the check-in details for it. {partner} and I are on the island, so if you have any questions during your stay, feel free to text me on this number. Safe travels!",
+  },
+};
+const KINDS = { checkin: 'First time', same: 'Been before, same bach', other: 'Been before, new bach', regular: 'Regular' };
+const tplKey = (bach, kind) => kind === 'regular' ? 'regular' : kind === 'same' || kind === 'other' ? kind + bach : bach;
+const baseTpl = (bach, kind) => {
+  const T = S.templates || {};
+  if (kind === 'regular') return T.regular || DEFAULT_REGULAR;
+  if (kind === 'same' || kind === 'other') return T[kind + bach] || DEFAULT_RET[kind][bach === '52' ? 52 : 'ib'];
+  return T[bach] || S.template || DEFAULT_TEMPLATE;
+};
+// earlier stays by the same guest (name, email or phone), from the bookings and CSVs the app holds
+function pastStays(b) {
+  if (!b || b.blocked || !b.name) return [];
+  const n = regKey(b.name), e = (b.email || '').trim().toLowerCase(), ph = digits(b.phone);
+  return bookingsNow().filter(x => !x.blocked && x.name && x.start < b.start && x.end <= b.start &&
+    ((n && regKey(x.name) === n) || (e && (x.email || '').trim().toLowerCase() === e) || (ph.length >= 7 && digits(x.phone) === ph)));
+}
+function guestStatus(b) {
+  if (isRegular(b)) return { kind: 'regular' };
+  const here = b.baches?.length ? b.baches : [b.bach];
+  const past = pastStays(b), manual = (S.returning || {})[regKey(b.name)];
+  const where = [...new Set(past.map(x => x.bach))];
+  if (manual === 'no') return { kind: 'checkin' };
+  if (manual === 'same' || manual === 'other') return { kind: manual, n: past.length, where, manual: true };
+  if (!past.length) return { kind: 'checkin' };
+  return { kind: past.some(x => here.includes(x.bach)) ? 'same' : 'other', n: past.length, where };
+}
+const retBadge = (st, long) => st.kind === 'same' || st.kind === 'other'
+  ? ` <span class="retb" title="${KINDS[st.kind]}">↩︎${long ? ` Been before${st.where?.length ? ` (${st.where.join(', ')})` : ''}${st.n > 1 ? `, ${st.n}×` : ''}` : st.where?.length ? ` ${st.where.join(', ')}` : ''}</span>` : '';
 // "on my own" wording, worked out from the normal message unless a solo version has been written
 const soloize = t => t
   .replace(/\{partner\} or I will/g, "I'll").replace(/\{partner\} or I'll/g, "I'll")
   .replace(/\{partner\} and I are/g, "I'm").replace(/\{partner\} and I/g, 'I')
   .replace(/\bWe're\b/g, "I'm").replace(/\bwe're\b/g, "I'm");
-const soloTpl = (bach, kind) => (S.templates || {})['solo' + (kind === 'regular' ? 'regular' : bach)] || soloize(baseTpl(bach, kind));
+const soloTpl = (bach, kind) => (S.templates || {})['solo' + tplKey(bach, kind)] || soloize(baseTpl(bach, kind));
 const tplFor = (b, kind) => L.solo ? soloTpl(b.bach, kind) : baseTpl(b.bach, kind);
 const myName = () => L.me || (isOwner() ? PEOPLE[0] : 'me');
 const partnerName = () => isOwner() ? (PEOPLE.find(p => p !== myName()) || PEOPLE[1]) : (L.partner || 'my colleague');
 const bachWords = b => b.baches && b.baches.length > 1 ? b.baches.slice(0, -1).join(', ') + ' and ' + b.baches.at(-1) : String(b.bach);
-function smsText(b, kind = isRegular(b) ? 'regular' : 'checkin') {
+function smsText(b, kind = guestStatus(b).kind) {
   const multi = b.baches && b.baches.length > 1;
   const extra = [...new Set(gnPrior(b).map(n => (n.text_line || '').trim()).filter(Boolean))].join(' ');
   return (tplFor(b, kind) + (extra ? '\n\n' + extra : '')).replace(/\bBach \{bach\}/g, multi ? 'Baches {bach}' : 'Bach {bach}').replaceAll('{bach}', bachWords(b))
@@ -418,10 +461,10 @@ function taskHTML(t) {
   if (t.kind === 'text') {
     const b = t.b;
     const ph = b.phone ? `<span class="phone">(${esc(b.phone)})</span>` : `<span class="warn">${b.email ? 'no phone, can email' : 'no phone or email'}</span>`;
-    const reg = isRegular(b);
-    const act = b.phone ? `<a class="act" href="${esc(smsHref(b))}" data-stop>${icon('send')}${reg ? 'Welcome' : 'Text'}</a>`
+    const st = guestStatus(b), reg = st.kind === 'regular', ret = st.kind === 'same' || st.kind === 'other';
+    const act = b.phone ? `<a class="act" href="${esc(smsHref(b))}" data-stop>${icon('send')}${reg || ret ? 'Welcome' : 'Text'}</a>`
       : b.email ? `<a class="act" href="${esc(mailHref(b))}"${mailTarget} data-stop>${icon('mail')}Email</a>` : '';
-    return `<div class="task text ${done ? 'done' : ''}">${cb}${icon('send')}<div class="txt" data-open="${esc(bkKey(b))}">Send ${reg ? 'welcome-back ' : ''}text to <b>${esc(b.name)}</b>${reg ? ' <span class="star" title="Regular">★</span>' : ''}${blBadge(b)}${gnBadge(b)} ${ph} checking-in to <b>${b.baches?.length > 1 ? 'Baches' : 'Bach'} ${bachWords(b)}</b></div>${act}</div>`;
+    return `<div class="task text ${done ? 'done' : ''}">${cb}${icon('send')}<div class="txt" data-open="${esc(bkKey(b))}">Send ${reg || ret ? 'welcome-back ' : ''}text to <b>${esc(b.name)}</b>${reg ? ' <span class="star" title="Regular">★</span>' : ''}${retBadge(st)}${blBadge(b)}${gnBadge(b)} ${ph} checking-in to <b>${b.baches?.length > 1 ? 'Baches' : 'Bach'} ${bachWords(b)}</b></div>${act}</div>`;
   }
   const map = { clean: ['clean', 'spark', 'Clean'], turn: ['turn', 'turn', 'Turnover'], dbl: ['dbl', 'bolt', 'Double Turnover'] }[t.kind];
   return `<div class="task ${map[0]} ${done ? 'done' : ''}">${cb}${icon(map[1])}<div class="txt">${map[2]}</div><span class="where">${bachList(t.baches)}</span></div>`;
@@ -629,10 +672,15 @@ function renderSettings() {
       <textarea data-tpl="${b}">${esc((S.templates || {})[b] || S.template || DEFAULT_TEMPLATE)}</textarea></div>`).join('')}
     <div class="tplbox"><div class="hd2 creg">★ Regulars (welcome back)</div>
       <textarea data-tpl="regular">${esc((S.templates || {}).regular || DEFAULT_REGULAR)}</textarea></div>
+    <details class="solo"><summary>↩︎ "Been before" messages</summary>
+      <p class="sub">For guests who've stayed before. The app works this out from earlier bookings, or you can mark them on the booking. "Same bach" is for coming back to the same bach, "new bach" for guests who know the island but not this bach.</p>
+      ${['same', 'other'].flatMap(k => BACHES.map(b => `<div class="tplbox"><div class="hd2 ${BACH_CLASS[b]}">Bach ${b}, ${k === 'same' ? 'same bach again' : 'new bach for them'}</div>
+      <textarea data-tpl="${k}${b}">${esc(baseTpl(b, k))}</textarea></div>`)).join('')}
+    </details>
     <details class="solo"><summary>"On my own" versions</summary>
       <p class="sub">Used when whoever is sending is working alone (ticked in This phone). They start as the messages above with the other person's name taken out. Edit them if you'd like different wording.</p>
-      ${[...BACHES, 'regular'].map(b => `<div class="tplbox"><div class="hd2 ${b === 'regular' ? 'creg' : BACH_CLASS[b]}">${b === 'regular' ? '★ Regulars' : 'Bach ' + b}, on my own</div>
-      <textarea data-tpl="solo${b}">${esc(soloTpl(b, b === 'regular' ? 'regular' : 'checkin'))}</textarea></div>`).join('')}
+      ${[...BACHES.map(b => [b, 'checkin']), ['78', 'regular'], ...['same', 'other'].flatMap(k => BACHES.map(b => [b, k]))].map(([b, k]) => `<div class="tplbox"><div class="hd2 ${k === 'regular' ? 'creg' : BACH_CLASS[b]}">${k === 'regular' ? '★ Regulars' : `Bach ${b}${k === 'same' ? ', been before' : k === 'other' ? ', new bach' : ''}`}, on my own</div>
+      <textarea data-tpl="solo${tplKey(b, k)}">${esc(soloTpl(b, k))}</textarea></div>`).join('')}
     </details>
     <div class="btns"><button class="btn pri" data-act="savetpl">Save messages</button></div>
   </div>
@@ -658,6 +706,7 @@ function openBooking(key) {
   if (!b) return openGone(key);
   const sib = b.blocked ? [] : all.filter(x => !x.blocked && x !== b && x.start === b.start && regKey(x.name) && regKey(x.name) === regKey(b.name));
   if (sib.length) b = { ...b, phone: b.phone || sib.find(x => x.phone)?.phone, baches: BACHES.filter(x => x === b.bach || sib.some(y => y.bach === x)) };
+  const st = guestStatus(b), kind = (ui.sheetKind && ui.sheetKind.key === key) ? ui.sheetKind.kind : st.kind;
   const g = guestsOf(b);
   const kv = (ic, k, v) => `<div class="kv">${icon(ic)}<div><div class="k">${k}</div><div class="v">${v || '<span class="sub">–</span>'}</div></div></div>`;
   document.getElementById('sheet').innerHTML = `
@@ -667,19 +716,22 @@ function openBooking(key) {
         <div class="s" style="color:var(--ink)">${fmtFull(b.start)} → ${fmtFull(b.end)} (${b.nights} night${b.nights > 1 ? 's' : ''})</div></div>
       ${b.blocked ? `<p class="sub" style="margin-top:16px">These dates are blocked on Holiday Houses.</p>` : `
       <div class="grid2">
-        ${kv('user', 'Guest Name', esc(b.name) + (isRegular(b) ? ' <span class="star">★ Regular</span>' : '') + blBadge(b, true) + gnBadge(b, true))}
+        ${kv('user', 'Guest Name', esc(b.name) + (isRegular(b) ? ' <span class="star">★ Regular</span>' : '') + retBadge(st, true) + blBadge(b, true) + gnBadge(b, true))}
         ${kv('users', 'Guests', g != null ? `${g} (Adults: ${b.adults || 0}, Children: ${b.children || 0})` : '')}
         ${kv('mail', 'Email', b.email ? `<a href="mailto:${esc(b.email)}">${esc(b.email)}</a>` : '')}
         ${kv('phone', 'Phone', b.phone ? `<a href="tel:${esc(b.phone)}">${esc(b.phoneRaw || b.phone)}</a>` : '')}
         ${kv('date', 'Enquiry Date', esc(b.enquiry))}
         ${kv('info', 'House ID', esc(b.houseId))}
       </div>
-      ${b.phone ? `<div class="btns"><a class="btn ${isRegular(b) ? 'sec' : 'pri'}" href="${esc(smsHref(b, 'checkin'))}">${icon('send')} Check-in text</a><a class="btn ${isRegular(b) ? 'pri' : 'sec'}" href="${esc(smsHref(b, 'regular'))}">${icon('send')} Welcome-back text</a><a class="btn sec" href="tel:${esc(b.phone)}">${icon('phone')} Call</a></div>` : (isOwner() ? `<p class="warn">No phone number in the Holiday Houses export. If you have it, add it here:</p>
+      ${b.phone || b.email ? `<h3 class="ph">Message</h3><div class="seg wrap">${Object.entries(KINDS).map(([k, l]) => `<button data-kind="${k}" data-key="${esc(key)}" class="${k === kind ? 'on' : ''}">${l}${k === st.kind ? ' ✓' : ''}</button>`).join('')}</div>
+        <div class="smsprev">${esc(smsText(b, kind))}</div>` : ''}
+      ${b.phone ? `<div class="btns"><a class="btn pri" href="${esc(smsHref(b, kind))}">${icon('send')} Text</a><a class="btn sec" href="tel:${esc(b.phone)}">${icon('phone')} Call</a>${b.email ? `<a class="btn sec" href="${esc(mailHref(b, kind))}"${mailTarget}>${icon('mail')} Email</a>` : ''}</div>` : (isOwner() ? `<p class="warn">No phone number in the Holiday Houses export. If you have it, add it here:</p>
         <div class="coveradd"><label>Phone<input type="tel" id="manualPhone" placeholder="021 123 4567" inputmode="tel"></label><button class="btn pri" data-addphone="${esc(key)}">Save number</button></div>`
         : `<p class="warn">No phone number for this guest yet.</p>`)}
-      ${b.email ? `<div class="btns"><a class="btn sec" href="${esc(mailHref(b, 'checkin'))}"${mailTarget}>${icon('mail')} Email check-in text</a><a class="btn sec" href="${esc(mailHref(b, 'regular'))}"${mailTarget}>${icon('mail')} Email welcome-back text</a></div>` : ''}
+      ${b.email && !b.phone ? `<div class="btns"><a class="btn pri" href="${esc(mailHref(b, kind))}"${mailTarget}>${icon('mail')} Email this message</a></div>` : ''}
       ${b.phoneManual && isOwner() ? `<p class="sub">Phone number added by hand. <a href="#" data-addphone="${esc(key)}" data-clear="1">Remove it</a></p>` : ''}
       ${!isOwner() ? '' : `<div class="btns"><button class="btn ghost" data-reg="${esc(key)}">${isRegular(b) ? '☆ Not a regular' : '★ Mark as a regular'}</button>
+        ${st.kind === 'same' || st.kind === 'other' ? `<button class="btn ghost" data-ret="no" data-key="${esc(key)}">Not been before</button>` : st.kind === 'checkin' ? `<button class="btn ghost" data-ret="same" data-key="${esc(key)}">↩︎ Been here before</button><button class="btn ghost" data-ret="other" data-key="${esc(key)}">↩︎ Been to another bach</button>` : ''}
         ${blFind(b) ? `<button class="btn ghost bl" data-act="blview">⚠️ View blacklist entry</button>` : `<button class="btn ghost bl" data-blform="${esc(key)}">⚠️ Blacklist guest</button>`}
         <button class="btn ghost" data-gnform="${esc(key)}">🔔 Add a note for next time</button></div>`}
       ${gnSheetHTML(b, key)}`}
@@ -1031,6 +1083,18 @@ document.addEventListener('click', async e => {
   if (e.target.closest('[data-stop]') || e.target.matches('input[type=checkbox]')) return;
   const meBtn = e.target.closest('[data-me]');
   if (meBtn) { L.me = meBtn.dataset.me; saveLocal(); render(); toast(`This phone will sign texts as ${L.me}.`); return; }
+  const kb = e.target.closest('[data-kind]');
+  if (kb) { ui.sheetKind = { key: kb.dataset.key, kind: kb.dataset.kind }; openBooking(kb.dataset.key); return; }
+  const rb = e.target.closest('[data-ret]');
+  if (rb && isOwner()) {
+    const b = bookingsNow().find(x => bkKey(x) === rb.dataset.key); if (!b) return;
+    const value = { ...(S.returning || {}), [regKey(b.name)]: rb.dataset.ret };
+    const { error } = await sb.from('rihct_settings').upsert({ key: 'returning', value, updated_at: new Date().toISOString() });
+    if (error) return toast('Could not save: ' + error.message);
+    S.returning = value; saveCache(); ui.sheetKind = null; render(); openBooking(rb.dataset.key);
+    toast(rb.dataset.ret === 'no' ? `${firstName(b.name)} will get the first-time text.` : `${firstName(b.name)} marked as been before.`);
+    return;
+  }
   const gnb = e.target.closest('[data-gnform],[data-gnpromote],[data-gnissue],[data-gnremove]');
   if (gnb && isOwner()) { e.preventDefault(); await gnAction(gnb); return; }
   const blb = e.target.closest('[data-blform],[data-blpdf],[data-blcopy],[data-blremove]');
@@ -1043,7 +1107,7 @@ document.addEventListener('click', async e => {
   if (!el) { if (e.target.id === 'modal') closeModal(); return; }
   const d = el.dataset;
   if (el.tagName === 'A') e.preventDefault();
-  if (d.tab) { ui.tab = d.tab; closeModal(); render(); window.scrollTo(0, 0); }
+  if (d.tab) { ui.tab = d.tab; ui.sheetKind = null; closeModal(); render(); window.scrollTo(0, 0); }
   else if (d.open) openBooking(d.open);
   else if (d.cal) { ui.calMode = d.cal; render(); }
   else if (d.month !== undefined) {
@@ -1055,7 +1119,7 @@ document.addEventListener('click', async e => {
   else if (d.week !== undefined) { const n = +d.week; ui.weekAnchor = n ? addDays(ui.weekAnchor || mondayOf(todayStr()), 7 * n) : null; render(); }
   else if (d.act === 'upload') document.getElementById('file').click();
   else if (d.act === 'check') checkNow(el);
-  else if (d.act === 'close') closeModal();
+  else if (d.act === 'close') { ui.sheetKind = null; closeModal(); }
   else if (d.act === 'savetpl') {
     const value = Object.fromEntries([...document.querySelectorAll('[data-tpl]')].map(t => [t.dataset.tpl, t.value]));
     const { error } = await sb.from('rihct_settings').upsert({ key: 'templates', value, updated_at: new Date().toISOString() });
