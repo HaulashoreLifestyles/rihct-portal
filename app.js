@@ -75,6 +75,8 @@ async function loadAll() {
   S.regulars = regs ? regs.value : {};
   const rets = settings.data.find(x => x.key === 'returning');
   S.returning = rets ? rets.value : {};
+  const sea = settings.data.find(x => x.key === 'season');
+  S.season = sea ? sea.value : null;
   if (isOwner()) { const bl = await sb.from('rihct_blacklist').select('*').order('at', { ascending: false }); if (!bl.error) S.blacklist = bl.data; }
   else S.blacklist = [];
   const gn = await sb.from('rihct_guest_notes').select('*').order('at', { ascending: false });
@@ -332,6 +334,19 @@ const DEFAULT_RET = {
     52: "Kia ora {first}, it's {me} from Rangitoto. Lovely to have you back on the island! This time you're at Bach 52, a 5-minute walk from Rangitoto Wharf, and you'll have been sent all the check-in details for it. {partner} and I are on the island, so if you have any questions during your stay, feel free to text me on this number. Safe travels!",
   },
 };
+// season note added to the end of every message, picked by the arrival date
+const DEFAULT_SEASON = {
+  from: 11, to: 4, // summer runs from the start of November to the end of April; the rest is winter
+  summer: "A few summer reminders: the island is very dry at this time of year, so please take extra care with fire. Only use the barbecue in its usual spot, never leave it unattended, and check where the fire extinguishers and fire blanket are when you arrive. Water comes from rain tanks and is precious in summer, so please go easy on it and try not to waste any. Thanks so much!",
+  winter: "A heads-up for winter: the baches have no heating, so please bring plenty of warm layers and warm sleepwear. There are hot water bottles and a few woolly blankets in the bach, but if you feel the cold, a sleeping bag or extra blankets are a good idea.",
+};
+const seasonCfg = () => ({ ...DEFAULT_SEASON, ...(S.season || {}) });
+function seasonOf(date) {
+  const c = seasonCfg(), m = +date.slice(5, 7);
+  const summer = c.from <= c.to ? (m >= c.from && m <= c.to) : (m >= c.from || m <= c.to);
+  return summer ? 'summer' : 'winter';
+}
+const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const KINDS = { checkin: 'First time', same: 'Been before, same bach', other: 'Been before, new bach', regular: 'Regular' };
 const tplKey = (bach, kind) => kind === 'regular' ? 'regular' : kind === 'same' || kind === 'other' ? kind + bach : bach;
 const baseTpl = (bach, kind) => {
@@ -372,7 +387,8 @@ const bachWords = b => b.baches && b.baches.length > 1 ? b.baches.slice(0, -1).j
 function smsText(b, kind = guestStatus(b).kind) {
   const multi = b.baches && b.baches.length > 1;
   const extra = [...new Set(gnPrior(b).map(n => (n.text_line || '').trim()).filter(Boolean))].join(' ');
-  return (tplFor(b, kind) + (extra ? '\n\n' + extra : '')).replace(/\bBach \{bach\}/g, multi ? 'Baches {bach}' : 'Bach {bach}').replaceAll('{bach}', bachWords(b))
+  const sea = ui.noSeason?.has(bkKey(b)) ? '' : (seasonCfg()[seasonOf(b.start)] || '').trim();
+  return (tplFor(b, kind) + (sea ? '\n\n' + sea : '') + (extra ? '\n\n' + extra : '')).replace(/\bBach \{bach\}/g, multi ? 'Baches {bach}' : 'Bach {bach}').replaceAll('{bach}', bachWords(b))
     .replaceAll('{me}', myName()).replaceAll('{partner}', partnerName())
     .replaceAll('{first}', firstName(b.name)).replaceAll('{name}', b.name)
     .replaceAll('{bach}', b.bach).replaceAll('{day}', fmtLong(b.start).replace(',', ''))
@@ -684,6 +700,15 @@ function renderSettings() {
     </details>
     <div class="btns"><button class="btn pri" data-act="savetpl">Save messages</button></div>
   </div>
+  <div class="card"><h2>Season notes</h2>
+    <p class="sub">Added to the end of every check-in text, chosen by the guest's arrival date. You can untick it on a booking to leave it out.</p>
+    <div class="coveradd"><label>Summer starts<select id="seaFrom">${MONTH_NAMES.map((m, i) => `<option value="${i + 1}" ${seasonCfg().from === i + 1 ? 'selected' : ''}>1 ${m}</option>`).join('')}</select></label>
+      <label>Summer ends<select id="seaTo">${MONTH_NAMES.map((m, i) => `<option value="${i + 1}" ${seasonCfg().to === i + 1 ? 'selected' : ''}>end of ${m}</option>`).join('')}</select></label></div>
+    <p class="sub">The rest of the year is winter.</p>
+    <div class="tplbox"><div class="hd2 csum">☀️ Summer</div><textarea id="seaSummer">${esc(seasonCfg().summer)}</textarea></div>
+    <div class="tplbox"><div class="hd2 cwin">❄️ Winter</div><textarea id="seaWinter">${esc(seasonCfg().winter)}</textarea></div>
+    <div class="btns"><button class="btn pri" data-act="saveseason">Save season notes</button></div>
+  </div>
   <div class="card"><h2>Regulars</h2>
     <p class="sub">Guests on this list get the welcome-back text instead of the check-in text. One name per line, as it appears on Holiday Houses. You can also tap ★ on any booking. Bookings with "VIP" or "repeat" in the notes count as regulars too, unless you untick them.</p>
     <textarea id="regList" placeholder="e.g. Jane Smith">${esc(Object.entries(S.regulars || {}).filter(([, v]) => v).map(([k]) => k.replace(/\b\w/g, c => c.toUpperCase())).join('\n'))}</textarea>
@@ -724,6 +749,7 @@ function openBooking(key) {
         ${kv('info', 'House ID', esc(b.houseId))}
       </div>
       ${b.phone || b.email ? `<h3 class="ph">Message</h3><div class="seg wrap">${Object.entries(KINDS).map(([k, l]) => `<button data-kind="${k}" data-key="${esc(key)}" class="${k === kind ? 'on' : ''}">${l}${k === st.kind ? ' ✓' : ''}</button>`).join('')}</div>
+        <label class="chk"><input type="checkbox" data-season="${esc(key)}" ${ui.noSeason?.has(bkKey(b)) ? '' : 'checked'}> Include ${seasonOf(b.start)} note</label>
         <div class="smsprev">${esc(smsText(b, kind))}</div>` : ''}
       ${b.phone ? `<div class="btns"><a class="btn pri" href="${esc(smsHref(b, kind))}">${icon('send')} Text</a><a class="btn sec" href="tel:${esc(b.phone)}">${icon('phone')} Call</a>${b.email ? `<a class="btn sec" href="${esc(mailHref(b, kind))}"${mailTarget}>${icon('mail')} Email</a>` : ''}</div>` : (isOwner() ? `<p class="warn">No phone number in the Holiday Houses export. If you have it, add it here:</p>
         <div class="coveradd"><label>Phone<input type="tel" id="manualPhone" placeholder="021 123 4567" inputmode="tel"></label><button class="btn pri" data-addphone="${esc(key)}">Save number</button></div>`
@@ -1134,6 +1160,12 @@ document.addEventListener('click', async e => {
   else if (d.act === 'blsave') saveBl(el);
   else if (d.act === 'gnsave') saveGn(el);
   else if (d.act === 'blview') { closeModal(); ui.tab = 'blacklist'; render(); window.scrollTo(0, 0); }
+  else if (d.act === 'saveseason') {
+    const value = { from: +document.getElementById('seaFrom').value, to: +document.getElementById('seaTo').value,
+      summer: document.getElementById('seaSummer').value.trim(), winter: document.getElementById('seaWinter').value.trim() };
+    const { error } = await sb.from('rihct_settings').upsert({ key: 'season', value, updated_at: new Date().toISOString() });
+    if (error) toast('Could not save: ' + error.message); else { S.season = value; saveCache(); render(); toast('Season notes saved for both phones.'); }
+  }
   else if (d.act === 'saveregs') {
     const names = document.getElementById('regList').value.split('\n').map(regKey).filter(Boolean);
     const value = Object.fromEntries(Object.entries(S.regulars || {}).filter(([, v]) => !v));
@@ -1173,6 +1205,12 @@ document.addEventListener('submit', async e => {
   }
 });
 document.addEventListener('change', async e => {
+  if (e.target.dataset?.season) {
+    const key = e.target.dataset.season; ui.noSeason ||= new Set();
+    const b = bookingsNow().find(x => bkKey(x) === key);
+    if (b) { if (e.target.checked) ui.noSeason.delete(bkKey(b)); else ui.noSeason.add(bkKey(b)); }
+    render(); openBooking(key); return;
+  }
   if (e.target.id === 'soloBox') {
     const p = document.getElementById('partnerName'); if (p) p.disabled = e.target.checked;
     if (isOwner()) { L.solo = e.target.checked; saveLocal(); toast(L.solo ? 'Texts from this phone will say you are on your own.' : `Texts will mention ${partnerName()} again.`); }
