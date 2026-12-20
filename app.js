@@ -326,7 +326,7 @@ function isRegular(b) {
 // "Been before": same bach again, or back on the island at a bach that's new to them
 const DEFAULT_RET = {
   same: {
-    ib: "Kia ora {first}, it's {me} from Rangitoto. Great to see you booked in with us again at Bach {bach}! You'll know the ropes by now, but if you'd like a refresher on anything, or need a hand when you arrive, just give us a shout. Let me know roughly when you're arriving. See you soon!",
+    ib: "Kia ora {first}, it's {me} from Rangitoto. Great to see you booked in with us again at Bach {bach}! You'll know the ropes by now, but if you'd like a refresher on anything, or need a hand when you arrive, just give us a shout. Let me know roughly when you're arriving. Enjoy your stay!",
     52: "Kia ora {first}, it's {me} from Rangitoto. Great to see you booked in again at Bach 52! You'll know the ropes by now, but {partner} and I are on the island if you need anything, so just text me on this number. Enjoy your stay!",
   },
   other: {
