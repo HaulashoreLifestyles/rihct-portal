@@ -315,7 +315,7 @@ async function disableAlerts() {
 }
 
 /* ---------- SMS ---------- */
-const DEFAULT_REGULAR = "Kia ora {first}, welcome back to Rangitoto! It's {me} here. Great to have you staying with us again. Let me know roughly when you're arriving, and give us a shout if you need anything. See you soon!";
+const DEFAULT_REGULAR = "Kia ora {first}, welcome back to Rangitoto! It's {me} here. Great to have you staying with us again. Let me know roughly when you're arriving, and give us a shout if you need anything. Enjoy your stay!";
 const regKey = n => String(n || '').toLowerCase().replace(/[^a-z ]/g, '').replace(/\s+/g, ' ').trim();
 function isRegular(b) {
   if (!b || b.blocked || !b.name) return false;
@@ -330,7 +330,7 @@ const DEFAULT_RET = {
     52: "Kia ora {first}, it's {me} from Rangitoto. Great to see you booked in again at Bach 52! You'll know the ropes by now, but {partner} and I are on the island if you need anything, so just text me on this number. Enjoy your stay!",
   },
   other: {
-    ib: "Kia ora {first}, it's {me} from Rangitoto. Lovely to have you back on the island! This time you're at Bach {bach} in Islington Bay, so a few things are different. Check-in is from 12pm. From the ferry it's about a 1.5-hour walk along the road towards Islington Bay, or by water taxi or boat you'll likely be dropped at Islington Bay wharf, 2 minutes from the bach. Soon after you arrive, {partner} or I will pop over to show you how the off-grid systems work here. Let me know roughly when you're arriving. Safe travels!",
+    ib: "Kia ora {first}, it's {me} from Rangitoto. Lovely to have you back on the island! This time you're at Bach {bach} in Islington Bay, so a few things are different. Check-in is from 12pm. From the ferry it's about a 1.5-hour walk along the road towards Islington Bay, or by water taxi or boat you'll likely be dropped at Islington Bay wharf, 2 minutes from the bach. Sometime after you arrive, {partner} or I will pop over to show you how the off-grid systems work here. Let me know roughly when you're arriving. Safe travels!",
     52: "Kia ora {first}, it's {me} from Rangitoto. Lovely to have you back on the island! This time you're at Bach 52, a 5-minute walk from Rangitoto Wharf, and you'll have been sent all the check-in details for it. {partner} and I are on the island, so if you have any questions during your stay, feel free to text me on this number. Safe travels!",
   },
 };
