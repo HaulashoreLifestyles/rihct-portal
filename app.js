@@ -338,7 +338,7 @@ const DEFAULT_RET = {
 const DEFAULT_SEASON = {
   from: 11, to: 4, // summer runs from the start of November to the end of April; the rest is winter
   summer: "A few summer reminders: the island is very dry at this time of year, and no fires of any kind are permitted on Rangitoto, including candles. The only exception is the bach barbecue, so please only use it in its usual spot, never leave it unattended, and check where the fire extinguishers and fire blanket are when you arrive. Water comes from rain tanks and is precious in summer, so please go easy on it and try not to waste any. Thanks so much!",
-  winter: "A heads-up for winter: the baches have no heating, so please bring plenty of warm layers and warm sleepwear. There are hot water bottles and a few woolly blankets in the bach, but if you feel the cold, a sleeping bag or extra blankets are a good idea.",
+  winter: "A heads-up for winter: the baches have no heating, so please bring plenty of warm layers and warm sleepwear. There are hot water bottles and a few woolly blankets in the bach, but if you feel the cold, a sleeping bag or extra blankets are a good idea. Please also remember that no fires of any kind are permitted on Rangitoto, including candles. The bach barbecue is the only exception.",
 };
 const seasonCfg = () => ({ ...DEFAULT_SEASON, ...(S.season || {}) });
 function seasonOf(date) {
