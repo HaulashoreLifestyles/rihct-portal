@@ -406,9 +406,15 @@ function smsText(b, kind = guestStatus(b).kind) {
 // phones open their mail app; computers open a Gmail draft (a mailto: link does nothing on a Mac with no mail app set up)
 const onPhone = /iPhone|iPad|iPod|Android/.test(navigator.userAgent);
 const mailSubject = b => `Your stay at ${b.baches?.length > 1 ? 'Baches' : 'Bach'} ${bachWords(b)}, Rangitoto`;
+// by email the guest doesn't have our number, so "this number" becomes this phone's number (Settings › This phone)
+function emailText(b, kind) {
+  const t = smsText(b, kind), num = (L.myPhone || '').trim();
+  return num ? t.replace(/\bthis number\b/g, num)
+    : t.replace(/feel free to text me on this number/g, 'just reply to this email').replace(/just text me on this number/g, 'just reply to this email').replace(/\bthis number\b/g, 'this email');
+}
 const mailHref = (b, kind) => onPhone
-  ? `mailto:${b.email}?subject=${encodeURIComponent(mailSubject(b))}&body=${encodeURIComponent(smsText(b, kind))}`
-  : `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(b.email)}&su=${encodeURIComponent(mailSubject(b))}&body=${encodeURIComponent(smsText(b, kind))}`;
+  ? `mailto:${b.email}?subject=${encodeURIComponent(mailSubject(b))}&body=${encodeURIComponent(emailText(b, kind))}`
+  : `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(b.email)}&su=${encodeURIComponent(mailSubject(b))}&body=${encodeURIComponent(emailText(b, kind))}`;
 const mailTarget = onPhone ? '' : ' target="_blank" rel="noopener"';
 const smsHref = (b, kind) => `sms:${b.phone}${/iPhone|iPad|Macintosh/.test(navigator.userAgent) ? '&' : '?'}body=${encodeURIComponent(smsText(b, kind))}`;
 
@@ -643,11 +649,16 @@ function thisPhoneHTML() {
   const solo = `<label class="chk"><input type="checkbox" id="soloBox" ${L.solo ? 'checked' : ''}> Working on my own</label>`;
   if (isOwner()) return `<div class="card"><h2>This phone</h2><p class="sub">Check-in texts sent from this phone are signed by:</p>
     <div class="seg">${PEOPLE.map(p => `<button data-me="${p}" class="${(L.me || '') === p ? 'on' : ''}">${p}</button>`).join('')}</div>
-    <p class="sub" style="margin-top:12px">Tick this when the other one is away, so the texts say "I" instead of naming them.</p>${solo}</div>`;
+    <p class="sub" style="margin-top:12px">Tick this when the other one is away, so the texts say "I" instead of naming them.</p>${solo}
+    <label>Your mobile number<input id="myPhone" type="tel" inputmode="tel" value="${esc(L.myPhone || '')}" placeholder="021 123 4567"></label>
+    <p class="sub">Used in emails, where the guest doesn't have your number. Texts are unchanged.</p>
+    <div class="btns"><button class="btn sec" data-act="saveMyPhone">Save number</button></div></div>`;
   return `<div class="card"><h2>This phone</h2><p class="sub">Your check-in texts are signed with these names.</p>
     <label>Your name<input id="meName" value="${esc(L.me || '')}" placeholder="e.g. Sam"></label>
     <label>Working with<input id="partnerName" value="${esc(L.partner || '')}" placeholder="Their first name" ${L.solo ? 'disabled' : ''}></label>
     ${solo}
+    <label>Your mobile number<input id="myPhone" type="tel" inputmode="tel" value="${esc(L.myPhone || '')}" placeholder="021 123 4567"></label>
+    <p class="sub">Used in emails, where the guest doesn't have your number. Texts are unchanged.</p>
     <div class="btns"><button class="btn pri" data-act="savePhone">Save</button></div></div>`;
 }
 function helperSettings() {
@@ -758,7 +769,8 @@ function openBooking(key) {
       </div>
       ${b.phone || b.email ? `<h3 class="ph">Message</h3><div class="seg wrap">${Object.entries(KINDS).map(([k, l]) => `<button data-kind="${k}" data-key="${esc(key)}" class="${k === kind ? 'on' : ''}">${l}${k === st.kind ? ' ✓' : ''}</button>`).join('')}</div>
         <label class="chk"><input type="checkbox" data-season="${esc(key)}" ${ui.noSeason?.has(bkKey(b)) ? '' : 'checked'}> Include ${seasonOf(b.start)} note</label>
-        <div class="smsprev">${esc(smsText(b, kind))}</div>` : ''}
+        <div class="smsprev">${esc(b.phone ? smsText(b, kind) : emailText(b, kind))}</div>
+        ${!b.phone && /this number/.test(smsText(b, kind)) && !L.myPhone ? `<p class="sub">Add your mobile number in Settings › This phone and the email will include it.</p>` : ''}` : ''}
       ${b.phone ? `<div class="btns"><a class="btn pri" href="${esc(smsHref(b, kind))}">${icon('send')} Text</a><a class="btn sec" href="tel:${esc(b.phone)}">${icon('phone')} Call</a>${b.email ? `<a class="btn sec" href="${esc(mailHref(b, kind))}"${mailTarget}>${icon('mail')} Email</a>` : ''}</div>` : (isOwner() ? `<p class="warn">No phone number in the Holiday Houses export. If you have it, add it here:</p>
         <div class="coveradd"><label>Phone<input type="tel" id="manualPhone" placeholder="021 123 4567" inputmode="tel"></label><button class="btn pri" data-addphone="${esc(key)}">Save number</button></div>`
         : `<p class="warn">No phone number for this guest yet.</p>`)}
@@ -1159,10 +1171,11 @@ document.addEventListener('click', async e => {
     const { error } = await sb.from('rihct_settings').upsert({ key: 'templates', value, updated_at: new Date().toISOString() });
     if (error) toast('Could not save: ' + error.message); else { S.templates = value; saveCache(); toast('Messages saved for both phones.'); }
   }
+  else if (d.act === 'saveMyPhone') { L.myPhone = document.getElementById('myPhone').value.trim() || null; saveLocal(); render(); toast(L.myPhone ? `Emails from this phone will include ${L.myPhone}.` : 'Number removed.'); }
   else if (d.act === 'savePhone') {
     L.me = document.getElementById('meName').value.trim() || null;
     L.partner = document.getElementById('partnerName').value.trim() || null;
-    L.solo = document.getElementById('soloBox').checked; saveLocal(); render();
+    L.solo = document.getElementById('soloBox').checked; L.myPhone = document.getElementById('myPhone').value.trim() || null; saveLocal(); render();
     toast(`Texts will be signed by ${L.me || 'you'}${L.solo ? ', on your own' : L.partner ? ' with ' + L.partner : ''}.`);
   }
   else if (d.act === 'blsave') saveBl(el);
