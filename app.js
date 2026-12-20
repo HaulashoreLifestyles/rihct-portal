@@ -16,7 +16,7 @@ const MONTHS_LONG = ['January','February','March','April','May','June','July','A
 const DAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const VAPID_PUBLIC = 'BODwp-VZZkJEdMsxdzMe_buogsqbGBBVp-zo6geGNvkE9MaHkcUAAKqTiQ4E9m-Dn_E6f0Rap5t1qKgV-wM54fk'; // public half of the alert key
 const PEOPLE = ['Quincy', 'Steph']; // the two bach managers; each phone remembers which one it belongs to
-const DEFAULT_TEMPLATE = "Kia ora {first}, looking forward to having you at Bach {bach}. Let us know if you have any questions before you arrive.";
+const DEFAULT_TEMPLATE = "Kia ora {first}, looking forward to having you at Bach {bach} {when}. Let us know if you have any questions before you arrive.";
 
 /* ---------- formatting ---------- */
 const pad = n => String(n).padStart(2, '0');
@@ -315,7 +315,7 @@ async function disableAlerts() {
 }
 
 /* ---------- SMS ---------- */
-const DEFAULT_REGULAR = "Kia ora {first}, welcome back to Rangitoto! It's {me} here. Great to have you staying with us again. Let me know roughly when you're arriving, and give us a shout if you need anything. Enjoy your stay!";
+const DEFAULT_REGULAR = "Kia ora {first}, welcome back to Rangitoto! It's {me} here. Great to have you staying with us again {fromwhen}. Let me know roughly when you're arriving, and give us a shout if you need anything. Enjoy your stay!";
 const regKey = n => String(n || '').toLowerCase().replace(/[^a-z ]/g, '').replace(/\s+/g, ' ').trim();
 function isRegular(b) {
   if (!b || b.blocked || !b.name) return false;
@@ -326,12 +326,12 @@ function isRegular(b) {
 // "Been before": same bach again, or back on the island at a bach that's new to them
 const DEFAULT_RET = {
   same: {
-    ib: "Kia ora {first}, it's {me} from Rangitoto. Great to see you booked in with us again at Bach {bach}! You'll know the ropes by now, but if you'd like a refresher on anything, or need a hand when you arrive, just give us a shout. Let me know roughly when you're arriving. Enjoy your stay!",
-    52: "Kia ora {first}, it's {me} from Rangitoto. Great to see you booked in again at Bach 52! You'll know the ropes by now, but {partner} and I are on the island if you need anything, so just text me on this number. Enjoy your stay!",
+    ib: "Kia ora {first}, it's {me} from Rangitoto. Great to see you booked in with us again at Bach {bach}, and we're looking forward to having you back {when}! You'll know the ropes by now, but if you'd like a refresher on anything, or need a hand when you arrive, just give us a shout. Let me know roughly when you're arriving. Enjoy your stay!",
+    52: "Kia ora {first}, it's {me} from Rangitoto. Great to see you booked in again at Bach 52, and we're looking forward to having you back {when}! You'll know the ropes by now, but {partner} and I are on the island if you need anything, so just text me on this number. Enjoy your stay!",
   },
   other: {
-    ib: "Kia ora {first}, it's {me} from Rangitoto. Lovely to have you back on the island! This time you're at Bach {bach} in Islington Bay, so a few things are different. Check-in is from 12pm. From the ferry it's about a 1.5-hour walk along the road towards Islington Bay, or by water taxi or boat you'll likely be dropped at Islington Bay wharf, 2 minutes from the bach. Sometime after you arrive, {partner} or I will pop over to show you how the off-grid systems work here. Let me know roughly when you're arriving. Safe travels!",
-    52: "Kia ora {first}, it's {me} from Rangitoto. Lovely to have you back on the island! This time you're at Bach 52, a 5-minute walk from Rangitoto Wharf, and you'll have been sent all the check-in details for it. {partner} and I are on the island, so if you have any questions during your stay, feel free to text me on this number. Safe travels!",
+    ib: "Kia ora {first}, it's {me} from Rangitoto. Lovely to have you back on the island! {When} you'll be at Bach {bach} in Islington Bay, so a few things are different. Check-in is from 12pm. From the ferry it's about a 1.5-hour walk along the road towards Islington Bay, or by water taxi or boat you'll likely be dropped at Islington Bay wharf, 2 minutes from the bach. Sometime after you arrive, {partner} or I will pop over to show you how the off-grid systems work here. Let me know roughly when you're arriving. Safe travels!",
+    52: "Kia ora {first}, it's {me} from Rangitoto. Lovely to have you back on the island! {When} you'll be at Bach 52, a 5-minute walk from Rangitoto Wharf, and you'll have been sent all the check-in details for it. {partner} and I are on the island, so if you have any questions during your stay, feel free to text me on this number. Safe travels!",
   },
 };
 // season note added to the end of every message, picked by the arrival date
@@ -384,11 +384,19 @@ const tplFor = (b, kind) => L.solo ? soloTpl(b.bach, kind) : baseTpl(b.bach, kin
 const myName = () => L.me || (isOwner() ? PEOPLE[0] : 'me');
 const partnerName = () => isOwner() ? (PEOPLE.find(p => p !== myName()) || PEOPLE[1]) : (L.partner || 'my colleague');
 const bachWords = b => b.baches && b.baches.length > 1 ? b.baches.slice(0, -1).join(', ') + ' and ' + b.baches.at(-1) : String(b.bach);
+// arrival day in words, counted from the day the text is sent: today, tomorrow, on Friday, on Friday 2 January
+function whenWords(start, cap, from) {
+  const n = diffDays(todayStr(), start), d = toD(start), wd = DAYS[d.getUTCDay()];
+  let w = n <= 0 ? 'today' : n === 1 ? 'tomorrow' : n < 7 ? `on ${wd}` : `on ${wd} ${d.getUTCDate()} ${MONTH_NAMES[d.getUTCMonth()]}`;
+  if (from) w = 'from ' + w.replace(/^on /, '');
+  return cap ? w[0].toUpperCase() + w.slice(1) : w;
+}
 function smsText(b, kind = guestStatus(b).kind) {
   const multi = b.baches && b.baches.length > 1;
   const extra = [...new Set(gnPrior(b).map(n => (n.text_line || '').trim()).filter(Boolean))].join(' ');
   const sea = ui.noSeason?.has(bkKey(b)) ? '' : (seasonCfg()[seasonOf(b.start)] || '').trim();
   return (tplFor(b, kind) + (sea ? '\n\n' + sea : '') + (extra ? '\n\n' + extra : '')).replace(/\bBach \{bach\}/g, multi ? 'Baches {bach}' : 'Bach {bach}').replaceAll('{bach}', bachWords(b))
+    .replaceAll('{When}', whenWords(b.start, true)).replaceAll('{when}', whenWords(b.start)).replaceAll('{fromwhen}', whenWords(b.start, false, true))
     .replaceAll('{me}', myName()).replaceAll('{partner}', partnerName())
     .replaceAll('{first}', firstName(b.name)).replaceAll('{name}', b.name)
     .replaceAll('{bach}', b.bach).replaceAll('{day}', fmtLong(b.start).replace(',', ''))
@@ -683,7 +691,7 @@ function renderSettings() {
     ${statusHTML()}
   </div>
   <div class="card"><h2>Check-in text messages</h2>
-    <p class="sub">Each bach has its own message, used by the Text button on both phones. You can use {me} (whoever's phone it is), {partner} (the other one), {first}, {name}, {bach}, {day}, {date}, {nights} and {checkout}; they fill in automatically.</p>
+    <p class="sub">Each bach has its own message, used by the Text button on both phones. You can use {me} (whoever's phone it is), {partner} (the other one), {first}, {name}, {bach}, {when} (today, tomorrow, on Friday…), {fromwhen}, {day}, {date}, {nights} and {checkout}; they fill in automatically.</p>
     ${BACHES.map(b => `<div class="tplbox"><div class="hd2 ${BACH_CLASS[b]}">Bach ${b}</div>
       <textarea data-tpl="${b}">${esc((S.templates || {})[b] || S.template || DEFAULT_TEMPLATE)}</textarea></div>`).join('')}
     <div class="tplbox"><div class="hd2 creg">★ Regulars (welcome back)</div>
