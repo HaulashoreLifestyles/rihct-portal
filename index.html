@@ -302,6 +302,14 @@ footer{text-align:center;color:var(--muted);font-size:13px;padding:10px 0 30px}
 #sheet label.photobtn{display:block;margin:0;cursor:pointer}
 .photobtn span{display:block;text-align:center;padding:12px;border:2px dashed #b6c7e3;border-radius:12px;color:var(--blue-dark);font-weight:700}
 .btn.wide{width:100%;justify-content:center;margin-top:18px;padding:13px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+#sheet label.chip{display:block;margin:0;cursor:pointer}
+.chip input{position:absolute;opacity:0;pointer-events:none;width:1px;height:1px}
+.chip span{display:block;padding:9px 16px;border:2px solid var(--line);border-radius:999px;font-weight:700;background:#fff}
+.chip input:checked+span{border-color:var(--navy);background:#f1f5fb;color:var(--navy)}
+.chip input:checked+span::before{content:'✓ '}
+.opt.tick input:checked+span b::before{content:'✓ ';color:var(--navy)}
+.chg.tap{cursor:pointer}
 </style>
 </head>
 <body>

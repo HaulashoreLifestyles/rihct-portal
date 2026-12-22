@@ -1199,7 +1199,7 @@ async function uploadTides(file) {
 
 /* ---------- maintenance log (BBQ service, and any other jobs added later) ---------- */
 const DEFAULT_MAINT = {
-  bbq: { label: 'BBQ service', every: 28, items: [['fat', 'Changed the fat tray'], ['stones', 'Replaced the stones in the fat catchment'], ['clean', 'Cleaned the barbecue']] },
+  bbq: { label: 'BBQ service', every: 28, items: [['fat', 'Fat tray cleaned, grease on bottom under grill'], ['stones', 'Replaced the stones in the fat catchment'], ['clean', 'Cleaned the barbecue']] },
 };
 const maintJobs = () => ({ ...DEFAULT_MAINT, ...(S.maintCfg || {}) });
 const lastMaint = (bach, job) => (S.maint || []).find(x => x.bach === bach && x.job === job);
@@ -1236,43 +1236,98 @@ function renderMaint() {
     const cfg = jobs[x.job] || { label: x.job, items: [] };
     const names = (x.items || []).map(k => (cfg.items.find(i => i[0] === k) || [k, k])[1]);
     const mine = isOwner() || x.user_id === session?.user?.id;
-    return `<div class="chg"><div class="row"><b>${fmtDay(x.done_on)}</b><span class="sub">· Bach ${x.bach} · ${esc(cfg.label)}${x.by_name ? ' · ' + esc(x.by_name) : ''}</span><span class="spacer"></span>${mine ? `<button class="btn ghost" data-mdel="${x.id}" style="padding:4px 10px;font-size:13px">Remove</button>` : ''}</div>
+    return `<div class="chg ${mine ? 'tap' : ''}" ${mine ? `data-medit="${x.id}"` : ''}><div class="row"><b>${fmtDay(x.done_on)}</b><span class="sub">· Bach ${x.bach} · ${esc(cfg.label)}${x.by_name ? ' · ' + esc(x.by_name) : ''}</span><span class="spacer"></span>${mine ? `<span class="sub">Edit ›</span>` : ''}</div>
       ${names.length ? `<div class="w">✓ ${names.map(esc).join(' · ')}</div>` : ''}${x.note ? `<div class="w">${esc(x.note)}</div>` : ''}</div>`;
   }).join('');
   return `<div class="card"><h1>🔧 Maintenance</h1>
     ${ms.map(m => `<div class="mrow"><div><b>Bach ${m.bach}</b> · ${esc(m.cfg.label)}<div class="sub">${m.last ? `Done ${fmtShort(m.last.done_on)}${m.last.by_name ? ' by ' + esc(m.last.by_name) : ''} · every ${m.cfg.every} days · next ${fmtShort(m.due)}` : `Every ${m.cfg.every} days`}</div></div>${maintStatus(m)}<button class="btn pri" data-mlog="${m.bach}" data-job="${esc(m.job)}" style="padding:6px 14px">Log</button></div>`).join('')}</div>
-  <div class="card"><h2>History</h2>${hist || '<p class="sub">Nothing logged yet.</p>'}</div>`;
+  <div class="card"><h2>📄 Monthly report</h2><p class="sub">Every service logged in the month, each one listed, plus fix-it jobs finished and what's due next.</p>
+    <div class="row" style="gap:8px;flex-wrap:wrap"><select id="repMonth" class="fin" style="width:auto">${[0, 1, 2, 3, 4, 5].map(i => { const d = toD(todayStr().slice(0, 7) + '-01'); d.setUTCMonth(d.getUTCMonth() - i); const v = fromD(d).slice(0, 7); return `<option value="${v}">${MONTHS_LONG[d.getUTCMonth()]} ${d.getUTCFullYear()}</option>`; }).join('')}</select>
+    <button class="btn pri" data-act="mreport">Open report</button></div></div>
+  <div class="card"><h2>History</h2>${hist ? hist + '<p class="sub">Tap an entry to change it.</p>' : '<p class="sub">Nothing logged yet.</p>'}</div>`;
 }
-function openMaintForm(bach, job) {
+// people who might do the work: Quincy, Steph, approved helpers, and this phone's own name
+function workerNames() {
+  const n = [...PEOPLE, ...(people.members || []).filter(m => m.role === 'helper' && m.display_name).map(m => m.display_name)];
+  if (L.me && !n.includes(L.me)) n.push(L.me);
+  return [...new Set(n)];
+}
+const splitNames = s => String(s || '').split(/\s*(?:,|&| and )\s*/).map(x => x.trim()).filter(Boolean);
+const joinNames = a => a.length > 1 ? a.slice(0, -1).join(', ') + ' & ' + a.at(-1) : (a[0] || '');
+function openMaintForm(bach, job, editId) {
+  const x = editId ? (S.maint || []).find(y => y.id === editId) : null;
+  if (x) { bach = x.bach; job = x.job; }
   const jobs = maintJobs(), cfg = jobs[job] || jobs.bbq;
+  const who = x ? splitNames(x.by_name) : [myName()], names = workerNames(), extra = who.filter(n => !names.includes(n));
   document.getElementById('sheet').innerHTML = `
-    <div class="sh">${icon('spark')}<h2>Log ${esc(cfg.label)}</h2><button class="iconbtn" data-act="close" aria-label="Close">${icon('x')}</button></div>
-    <div class="bd" id="mform" data-job="${esc(job)}">
+    <div class="sh">${icon('spark')}<h2>${x ? 'Edit' : 'Log'} ${esc(cfg.label)}</h2><button class="iconbtn" data-act="close" aria-label="Close">${icon('x')}</button></div>
+    <div class="bd fform" id="mform" data-job="${esc(job)}" data-edit="${x ? x.id : ''}">
       ${bachPicker('mBach', bach)}
-      <label>Date done<input type="date" id="mDate" value="${todayStr()}" max="${todayStr()}"></label>
-      <h3 class="ph">What was done</h3>
-      ${cfg.items.map(([k, l]) => `<label class="chk"><input type="checkbox" data-mitem="${esc(k)}" checked> ${esc(l)}</label>`).join('')}
-      <label style="display:block;margin-top:12px">Note (optional)<textarea id="mNote" placeholder="e.g. stones running low, gas bottle half full"></textarea></label>
-      <div class="btns"><button class="btn pri" data-act="msave">Save</button></div>
-      <p class="sub">Logged as ${esc(myName())}. The next one will be due in ${cfg.every} days.</p>
+      <div class="fl2">Date done</div>
+      <input type="date" id="mDate" class="fin" value="${x ? x.done_on : todayStr()}" max="${todayStr()}">
+      <div class="fl2">Who did it</div>
+      <div class="chips">${names.map(n => `<label class="chip"><input type="checkbox" data-mwho="${esc(n)}" ${who.includes(n) ? 'checked' : ''}><span>${esc(n)}</span></label>`).join('')}</div>
+      <input type="text" id="mWhoOther" class="fin" style="margin-top:8px" placeholder="Someone else? Type their name" value="${esc(extra.join(', '))}">
+      <div class="fl2">What was done</div>
+      <div class="opts">${cfg.items.map(([k, l]) => `<label class="opt tick"><input type="checkbox" data-mitem="${esc(k)}" ${!x || (x.items || []).includes(k) ? 'checked' : ''}><span><b>${esc(l)}</b></span></label>`).join('')}</div>
+      <div class="fl2">Note <small>optional</small></div>
+      <textarea id="mNote" rows="3" placeholder="e.g. stones running low, gas bottle half full">${esc(x?.note || '')}</textarea>
+      <button class="btn pri wide" data-act="msave">${x ? 'Save changes' : 'Save'}</button>
+      ${x ? `<button class="btn ghost wide" data-act="mremove" style="margin-top:8px;color:var(--dbl-ink)">Remove this entry</button>` : ''}
+      ${x ? '' : `<p class="sub" style="text-align:center">The next one will be due in ${cfg.every} days.</p>`}
     </div>`;
   document.getElementById('modal').classList.add('on');
 }
 async function saveMaint(btn) {
-  const f = document.getElementById('mform'), job = f.dataset.job;
-  const row = { bach: pickedBach('mBach'), job, done_on: document.getElementById('mDate').value || todayStr(),
-    items: [...f.querySelectorAll('[data-mitem]:checked')].map(x => x.dataset.mitem), note: document.getElementById('mNote').value.trim() || null, by_name: myName() };
+  const f = document.getElementById('mform'), job = f.dataset.job, editId = +f.dataset.edit || null;
+  const who = [...f.querySelectorAll('[data-mwho]:checked')].map(x => x.dataset.mwho).concat(splitNames(document.getElementById('mWhoOther').value));
+  if (!who.length) return toast('Tick who did it.');
+  const bach = pickedBach('mBach'); if (!bach) return toast('Pick which bach.');
+  const row = { bach, job, done_on: document.getElementById('mDate').value || todayStr(),
+    items: [...f.querySelectorAll('[data-mitem]:checked')].map(x => x.dataset.mitem), note: document.getElementById('mNote').value.trim() || null, by_name: joinNames([...new Set(who)]) };
   btn.disabled = true;
-  const { data, error } = await sb.from('rihct_maint').insert(row).select().single();
+  const { data, error } = editId ? await sb.from('rihct_maint').update(row).eq('id', editId).select().single() : await sb.from('rihct_maint').insert(row).select().single();
   btn.disabled = false;
-  if (error) return toast(session?.offline || !online ? "No signal. Log it again when you're back in range." : 'Could not save: ' + error.message);
-  S.maint = [data, ...(S.maint || [])].sort((a, b) => a.done_on < b.done_on ? 1 : a.done_on > b.done_on ? -1 : b.id - a.id);
+  if (error) return toast(session?.offline || !online ? "No signal. Try again when you're back in range." : 'Could not save: ' + error.message);
+  S.maint = [data, ...(S.maint || []).filter(y => y.id !== data.id)].sort((a, b) => a.done_on < b.done_on ? 1 : a.done_on > b.done_on ? -1 : b.id - a.id);
   saveCache(); closeModal(); render();
-  toast(`${maintJobs()[job]?.label || 'Job'} logged for Bach ${row.bach}. Next due ${fmtShort(addDays(row.done_on, maintJobs()[job]?.every || 28))}.`);
+  toast(editId ? 'Changes saved.' : `${maintJobs()[job]?.label || 'Job'} logged for Bach ${row.bach}. Next due ${fmtShort(addDays(row.done_on, maintJobs()[job]?.every || 28))}.`);
+}
+// monthly report: every service logged in the month (each one listed), fix-it jobs finished, and what's coming up
+function maintReport(month) {
+  const w = window.open('', '_blank');
+  if (!w) { toast('Allow pop-ups for this app to see the report.'); return; }
+  const [y, m] = month.split('-').map(Number), from = `${month}-01`, to = fromD(new Date(Date.UTC(y, m, 0)));
+  const jobs = maintJobs(), inMonth = d => d >= from && d <= to;
+  const svc = (S.maint || []).filter(x => inMonth(x.done_on)).sort((a, b) => a.done_on < b.done_on ? -1 : a.done_on > b.done_on ? 1 : a.bach - b.bach);
+  const fixed = (S.fixit || []).filter(x => x.done_at && inMonth(x.done_at.slice(0, 10)));
+  const ms = maintDue(bookingsNow());
+  const itemNames = x => (x.items || []).map(k => ((jobs[x.job] || { items: [] }).items.find(i => i[0] === k) || [k, k])[1]);
+  const title = `Maintenance report – ${MONTHS_LONG[m - 1]} ${y}`;
+  w.document.open();
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
+    <style>body{font:14.5px/1.45 -apple-system,system-ui,sans-serif;color:#111;max-width:820px;margin:24px auto;padding:0 18px}h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:24px 0 6px}
+    table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid #ccc;padding:7px 8px;vertical-align:top;text-align:left}th{background:#f3f4f6}
+    .bar{position:sticky;top:0;background:#fff;padding:8px 0}@media print{.bar{display:none}}.muted{color:#666}
+    button{font:inherit;padding:10px 16px;border-radius:10px;border:0;background:#2f6fb0;color:#fff}</style></head><body>
+    <div class="bar"><button onclick="print()">Save as PDF / Print</button></div>
+    <h1>${esc(title)}</h1><div class="muted">RIHCT baches 78, 114 and 52, Rangitoto Island · prepared ${fmtStamp(new Date().toISOString())}</div>
+    <h2>Services done (${svc.length})</h2>
+    ${svc.length ? `<table><tr><th>Date</th><th>Bach</th><th>Job</th><th>Done by</th><th>What was done</th><th>Notes</th></tr>
+      ${svc.map(x => `<tr><td>${fmtDay(x.done_on)}</td><td>${x.bach}</td><td>${esc(jobs[x.job]?.label || x.job)}</td><td>${esc(x.by_name || '')}</td><td>${itemNames(x).map(esc).join('<br>')}</td><td>${esc(x.note || '')}</td></tr>`).join('')}</table>
+      <div class="muted">${BACHES.map(b => `Bach ${b}: ${svc.filter(x => x.bach === b).length}`).join(' · ')}</div>` : '<p class="muted">No services logged this month.</p>'}
+    <h2>Fix-it jobs completed (${fixed.length})</h2>
+    ${fixed.length ? `<table><tr><th>Done</th><th>Bach</th><th>Job</th><th>Done by</th><th>Reported by</th></tr>${fixed.map(x => `<tr><td>${fmtDay(x.done_at.slice(0, 10))}</td><td>${x.bach}</td><td>${esc(x.what)}</td><td>${esc(x.done_by || '')}</td><td>${esc(x.added_by || '')}</td></tr>`).join('')}</table>` : '<p class="muted">None this month.</p>'}
+    <h2>Status now</h2>
+    <table><tr><th>Bach</th><th>Job</th><th>Last done</th><th>Next due</th></tr>${ms.map(x => `<tr><td>${x.bach}</td><td>${esc(x.cfg.label)}</td><td>${x.last ? fmtFull(x.last.done_on) : 'Not logged'}</td><td>${x.last ? fmtFull(x.due) + (x.over > 0 ? ` (${x.over} days overdue)` : '') : '–'}</td></tr>`).join('')}</table>
+    ${fixOpen().length ? `<h2>Still to fix (${fixOpen().length})</h2><table><tr><th>Bach</th><th>Job</th><th>When</th><th>Added</th></tr>${fixOpen().map(x => `<tr><td>${x.bach}</td><td>${esc(x.what)}</td><td>${x.urgent ? 'Before next check-in' : 'When possible'}</td><td>${fmtStamp(x.at)}${x.added_by ? ' by ' + esc(x.added_by) : ''}</td></tr>`).join('')}</table>` : ''}
+    </body></html>`);
+  w.document.close();
 }
 async function maintAction(el) {
   const d = el.dataset;
   if (d.mlog) return openMaintForm(d.mlog, d.job || 'bbq');
+  if (d.medit) return openMaintForm(null, null, +d.medit);
   if (d.mdel) {
     const { error } = await sb.from('rihct_maint').delete().eq('id', +d.mdel);
     if (error) return toast('Could not remove: ' + error.message);
@@ -1424,7 +1479,7 @@ document.addEventListener('click', async e => {
   if (blb && isOwner()) { e.preventDefault(); await blAction(blb); return; }
   const fa = e.target.closest('[data-fixadd]');
   if (fa) { e.preventDefault(); openFixForm(fa.dataset.fixadd || ''); return; }
-  const mb = e.target.closest('[data-mlog],[data-mdel],[data-mjobdel]');
+  const mb = e.target.closest('[data-mlog],[data-mdel],[data-mjobdel],[data-medit]');
   if (mb) { e.preventDefault(); await maintAction(mb); return; }
   const ap = e.target.closest('[data-addphone]');
   if (ap && isOwner()) { e.preventDefault(); await savePhone(ap.dataset.addphone, !!ap.dataset.clear); return; }
@@ -1461,6 +1516,8 @@ document.addEventListener('click', async e => {
   }
   else if (d.act === 'blsave') saveBl(el);
   else if (d.act === 'msave') saveMaint(el);
+  else if (d.act === 'mreport') maintReport(document.getElementById('repMonth').value);
+  else if (d.act === 'mremove') { const id = +document.getElementById('mform').dataset.edit; if (id && confirm('Remove this entry?')) { closeModal(); await maintAction({ dataset: { mdel: id } }); } }
   else if (d.act === 'fxsave') saveFix(el);
   else if (d.act === 'mcfgsave') saveMaintCfg();
   else if (d.act === 'tidesload') loadTidesNow(el);
