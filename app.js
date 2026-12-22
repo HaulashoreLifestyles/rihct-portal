@@ -86,6 +86,8 @@ async function loadAll() {
   ]);
   if (!td.error) { S.tides = {}; for (const r of td.data) (S.tides[r.day] ||= []).push({ t: r.t, h: +r.h, k: r.kind }); }
   if (!mt.error) S.maint = mt.data;
+  const fx = await sb.from('rihct_fixit').select('*').order('at', { ascending: false }).limit(300);
+  if (!fx.error) S.fixit = fx.data;
   if (isOwner()) { const bl = await sb.from('rihct_blacklist').select('*').order('at', { ascending: false }); if (!bl.error) S.blacklist = bl.data; }
   else S.blacklist = [];
   const gn = await sb.from('rihct_guest_notes').select('*').order('at', { ascending: false });
@@ -456,7 +458,7 @@ function render() {
   const B = bookingsNow();
   const offline = !online ? `<div class="banner">${icon('info')} No signal. Showing the copy saved on this phone${S.loadedAt ? ' from ' + fmtStamp(S.loadedAt) : ''}.${Object.keys(L.pendingTicks || {}).length ? ` ${Object.keys(L.pendingTicks).length} tick${Object.keys(L.pendingTicks).length > 1 ? 's' : ''} will sync when you're back in range.` : ' Ticks you make will sync when you\'re back in range.'}</div>` : '';
   if (!Object.keys(S.snapshots).length && ui.tab !== 'settings') { m.innerHTML = offline + renderWelcome(); return; }
-  m.innerHTML = offline + ({ today: renderToday, calendar: renderCalendar, todos: renderTodos, changes: renderChanges, settings: renderSettings, blacklist: renderBlacklist, guestnotes: renderGuestNotes, maint: renderMaint }[ui.tab])(B);
+  m.innerHTML = offline + ({ today: renderToday, calendar: renderCalendar, todos: renderTodos, changes: renderChanges, settings: renderSettings, blacklist: renderBlacklist, guestnotes: renderGuestNotes, maint: renderMaint, fixit: renderFixit }[ui.tab])(B);
   if (ui.tab === 'changes' && S.changes.length) { L.seenChangeId = S.changes[0].id; saveLocal(); setTimeout(renderNav, 1500); }
 }
 
@@ -497,6 +499,7 @@ function taskHTML(t) {
   const done = !!S.ticks[t.id];
   const cb = `<input type="checkbox" data-tick="${esc(t.id)}" ${done ? 'checked' : ''} aria-label="Done">`;
   if (t.kind === 'remind') return `<div class="task remind ${done ? 'done' : ''}">${cb}<span class="bell">🔔</span><div class="txt" data-open="${esc(bkKey(t.b))}">${t.leaving ? 'Before they leave, remind' : 'Remind'} <b>${esc(firstName(t.b.name))}</b> (Bach ${t.b.bach}): ${esc(t.text)}</div></div>`;
+  if (t.kind === 'fix') return fixLineHTML(t.x, { bachTag: true, noBach: true });
   if (t.kind === 'maint') return `<div class="task maint">${icon('spark')}<div class="txt"><b>${esc(t.cfg.label)} ${t.over > 0 ? 'overdue' : 'due'}</b>${t.last ? ` <span class="phone">(last done ${fmtShort(t.last.done_on)})</span>` : ''}</div><span class="where">Bach ${t.bach}</span><button class="act" data-mlog="${t.bach}" data-job="${esc(t.job)}">Log it</button></div>`;
   if (t.kind === 'text') {
     const b = t.b;
@@ -538,11 +541,11 @@ function renderToday(B) {
     const b = B.find(x => x.bach === bach && x.start <= t && x.end > t);
     if (!b) {
       const next = B.find(x => x.bach === bach && x.start > t && !x.blocked);
-      return `<div class="tn vacant"><div class="b">Bach ${bach}</div><div class="n" style="color:var(--muted)">Empty tonight</div><div class="m">${next ? `Next: ${esc(next.name)}, ${fmtDay(next.start)}` : 'No upcoming bookings'}</div></div>`;
+      return `<div class="tn vacant"><div class="b">Bach ${bach}</div><div class="n" style="color:var(--muted)">Empty tonight</div><div class="m">${next ? `Next: ${esc(next.name)}, ${fmtDay(next.start)}` : 'No upcoming bookings'}</div>${fixOpen(bach).length ? `<div class="m fxb">🛠 ${fixOpen(bach).length} job${fixOpen(bach).length > 1 ? 's' : ''} to fix</div>` : ''}</div>`;
     }
-    if (b.blocked) return `<div class="tn cblk" data-open="${esc(bkKey(b))}"><div class="b">Bach ${bach}</div><div class="n">Blocked</div><div class="m">until ${fmtDay(b.end)}</div></div>`;
+    if (b.blocked) return `<div class="tn cblk" data-open="${esc(bkKey(b))}"><div class="b">Bach ${bach}</div><div class="n">Blocked</div><div class="m">until ${fmtDay(b.end)}</div>${fixOpen(bach).length ? `<div class="m fxb">🛠 ${fixOpen(bach).length} job${fixOpen(bach).length > 1 ? 's' : ''} to fix</div>` : ''}</div>`;
     const night = diffDays(b.start, t) + 1, g = guestsOf(b);
-    return `<div class="tn ${BACH_CLASS[bach]}" data-open="${esc(bkKey(b))}" style="cursor:pointer"><div class="b">Bach ${bach}</div><div class="n">${esc(b.name)}${blBadge(b)}${gnBadge(b)}</div>
+    return `<div class="tn ${BACH_CLASS[bach]}" data-open="${esc(bkKey(b))}" style="cursor:pointer"><div class="b">Bach ${bach}</div><div class="n">${esc(b.name)}${blBadge(b)}${gnBadge(b)}</div>${fixOpen(bach).length ? `<div class="m fxb">🛠 ${fixOpen(bach).length} job${fixOpen(bach).length > 1 ? 's' : ''} to fix</div>` : ''}
       <div class="m">Night ${night} of ${b.nights}${g != null ? ` · ${g} guest${g === 1 ? '' : 's'}` : ''} · leaves ${fmtDay(b.end)}</div></div>`;
   }).join('');
   const who = L.me ? '' : isOwner()
@@ -556,6 +559,7 @@ function renderToday(B) {
     ${dayBlock(t, B, { showEmpty: true, title: 'Today' })}
     ${dayBlock(tm, B, { showEmpty: true, title: 'Tomorrow · ' + fmtLong(tm) })}
   </div>
+  ${fixCardHTML()}
   ${maintCardHTML()}
   ${!isOwner() ? '' : `<div class="card"><div class="row"><h2>Data</h2><span class="spacer"></span><button class="btn sec" data-act="check">${icon('turn')} Check now</button><button class="btn ghost" data-tab="settings">${icon('gear')}</button></div>
   <p class="sub" style="margin:6px 0 0">The calendars are checked automatically every morning at 8 am.</p>${statusHTML()}</div>`}`;
@@ -797,6 +801,7 @@ function openBooking(key) {
         ${blFind(b) ? `<button class="btn ghost bl" data-act="blview">⚠️ View blacklist entry</button>` : `<button class="btn ghost bl" data-blform="${esc(key)}">⚠️ Blacklist guest</button>`}
         <button class="btn ghost" data-gnform="${esc(key)}">🔔 Add a note for next time</button></div>`}
       ${gnSheetHTML(b, key)}
+      <div class="btns"><button class="btn ghost" data-fixadd="${b.bach}">🛠 Add a fix-it job for Bach ${b.bach}</button></div>
       ${tideSheetHTML(b)}`}
       ${b.notes ? `<div class="notes" style="margin-top:18px"><div class="kv">${icon('info')}<div><div class="k">Notes</div><div class="v" style="font-size:15px">${esc(b.notes)}</div></div></div></div>` : ''}
     </div>`;
@@ -1032,6 +1037,7 @@ function tasksForApp(date, B) {
     const text = [...new Set(prior.map(x => x.remind || x.issue))].join('; ');
     ts.push({ id: `${date}|remind|${b.bach}|${normName(b.name)}`, kind: 'remind', b, text, leaving: !isIn });
   }
+  for (const x of fixOpen()) if (x.urgent && fixDay(x, B).day === date) ts.push({ id: `fix|${x.id}`, kind: 'fix', x });
   for (const m of maintDue(B)) if (m.taskDay === date) ts.push({ id: `${date}|maint|${m.bach}|${m.job}`, kind: 'maint', ...m });
   return ts;
 }
@@ -1311,6 +1317,78 @@ async function saveMaintCfg() {
   S.maintCfg = value; saveCache(); render(); toast('Maintenance jobs saved for both phones.');
 }
 
+/* ---------- fix-it list: one-off jobs noticed at a clean, to do before the next check-in or when possible ---------- */
+const fixOpen = bach => (S.fixit || []).filter(x => !x.done_at && (!bach || x.bach === bach)).sort((a, b) => (b.urgent - a.urgent) || (a.at < b.at ? -1 : 1));
+// the day an urgent job shows in the to-dos: the bach's next clean or turnover if that comes before its next check-in,
+// otherwise the day before the next check-in (never earlier than today)
+function fixDay(x, B) {
+  const t = todayStr();
+  const nextIn = B.filter(b => b.bach === x.bach && !b.blocked && b.start >= t).sort((a, b) => a.start < b.start ? -1 : 1)[0];
+  const nextOut = B.filter(b => b.bach === x.bach && !b.blocked && b.end >= t).sort((a, b) => a.end < b.end ? -1 : 1)[0];
+  let d = nextOut && (!nextIn || nextOut.end <= nextIn.start) ? nextOut.end : nextIn ? addDays(nextIn.start, -1) : t;
+  return { day: d < t ? t : d, nextIn };
+}
+function fixLineHTML(x, opts = {}) {
+  return `<div class="task fix ${x.done_at ? 'done' : ''}"><input type="checkbox" data-fixdone="${x.id}" ${x.done_at ? 'checked' : ''} aria-label="Done">🛠<div class="txt"><b>${esc(x.what)}</b>${x.bring ? ` <span class="bring">Bring: ${esc(x.bring)}</span>` : ''}
+    <div class="fsub">${opts.noBach ? '' : `Bach ${x.bach} · `}${x.urgent ? 'Before next check-in' : 'When possible'}${opts.due ? ` · ${opts.due}` : ''}${x.done_at ? ` · done ${fmtStamp(x.done_at)}${x.done_by ? ' by ' + esc(x.done_by) : ''}` : x.added_by ? ` · added by ${esc(x.added_by)}` : ''}</div>
+    ${(x.photos || []).length ? `<div class="thumbs">${x.photos.map(p => photoUrls[p] ? `<a href="${esc(photoUrls[p])}" target="_blank" rel="noopener" data-stop><img src="${esc(photoUrls[p])}" alt="Photo"></a>` : `<span class="thumbph"></span>`).join('')}</div>` : ''}</div>${opts.bachTag ? `<span class="where">Bach ${x.bach}</span>` : ''}</div>`;
+}
+function bringList() {
+  const items = fixOpen().filter(x => x.bring);
+  return items.length ? `<div class="bringbox"><b>🎒 Bring over</b><ul>${items.map(x => `<li>${esc(x.bring)} <span class="sub">(Bach ${x.bach})</span></li>`).join('')}</ul></div>` : '';
+}
+function fixCardHTML() {
+  const open = fixOpen();
+  loadPhotoUrls(open).then(ch => { if (ch && ui.tab === 'today') render(); }).catch(() => {});
+  return `<div class="card"><div class="row"><h2>🛠 Fix-it list</h2><span class="spacer"></span><button class="btn sec" data-fixadd="">+ Add job</button><button class="btn ghost" data-tab="fixit">All</button></div>
+    ${open.length ? open.map(x => fixLineHTML(x, { due: x.urgent ? (b => b ? `next check-in ${fmtDay(b.start)}` : '')(fixDay(x, bookingsNow()).nextIn) : '' })).join('') + bringList() : '<p class="sub">Nothing to fix. Spot something at a clean? Add it here and it will remind whoever is next out there.</p>'}</div>`;
+}
+function renderFixit() {
+  const all = S.fixit || [], done = all.filter(x => x.done_at).sort((a, b) => a.done_at < b.done_at ? 1 : -1).slice(0, 60);
+  loadPhotoUrls(all).then(ch => { if (ch && ui.tab === 'fixit') render(); }).catch(() => {});
+  return `<div class="card"><div class="row"><h1>🛠 Fix-it list</h1><span class="spacer"></span><button class="btn pri" data-fixadd="">+ Add job</button></div>
+    ${bringList()}
+    ${BACHES.map(b => { const o = fixOpen(b); return `<h3 class="ph">Bach ${b}</h3>${o.length ? o.map(x => fixLineHTML(x, { noBach: true })).join('') : '<p class="sub">Nothing to fix.</p>'}`; }).join('')}</div>
+  <div class="card"><h2>Done</h2>${done.length ? done.map(x => fixLineHTML(x)).join('') : '<p class="sub">Nothing done yet.</p>'}
+    ${done.length ? '<p class="sub">Untick a job if it was ticked by mistake.</p>' : ''}</div>`;
+}
+function openFixForm(bach) {
+  document.getElementById('sheet').innerHTML = `
+    <div class="sh">🛠<h2>Add a fix-it job</h2><button class="iconbtn" data-act="close" aria-label="Close">${icon('x')}</button></div>
+    <div class="bd">
+      <div class="coveradd"><label>Bach<select id="fxBach">${BACHES.map(b => `<option ${b === bach ? 'selected' : ''}>${b}</option>`).join('')}</select></label></div>
+      <label style="display:block;margin-top:10px">What needs doing<textarea id="fxWhat" placeholder="e.g. Back room light bulb is out"></textarea></label>
+      <h3 class="ph">When</h3>
+      <label class="chk"><input type="radio" name="fxWhen" value="1" checked> Before the next check-in</label>
+      <label class="chk"><input type="radio" name="fxWhen" value="0"> When possible</label>
+      <label style="display:block;margin-top:10px">Bring over (optional)<input type="text" id="fxBring" placeholder="e.g. 12V light bulb"></label>
+      <label style="display:block;margin-top:10px">Photos (optional)<input type="file" id="fxPhotos" accept="image/*" multiple></label>
+      <div class="btns"><button class="btn pri" data-act="fxsave">Save</button></div>
+      <p class="sub">Added by ${esc(myName())}. It shows on Today and in the to-dos until someone ticks it off.</p>
+    </div>`;
+  document.getElementById('modal').classList.add('on');
+}
+async function saveFix(btn) {
+  const what = document.getElementById('fxWhat').value.trim();
+  if (!what) return toast('Say what needs doing first.');
+  const row = { bach: document.getElementById('fxBach').value, what, urgent: document.querySelector('[name=fxWhen]:checked').value === '1',
+    bring: document.getElementById('fxBring').value.trim() || null, added_by: myName() };
+  const files = [...document.getElementById('fxPhotos').files];
+  btn.disabled = true;
+  const { data, error } = await sb.from('rihct_fixit').insert(row).select().single();
+  if (error) { btn.disabled = false; return toast(session?.offline || !online ? "No signal. Add it again when you're back in range." : 'Could not save: ' + error.message); }
+  S.fixit = [data, ...(S.fixit || [])]; saveCache();
+  if (files.length) { toast('Uploading photos…'); try { data.photos = await uploadPhotos(data.id, files, [], 'rihct_fixit', 'fixit/'); saveCache(); } catch (e) { toast('Saved, but the photos did not upload: ' + (e.message || e)); } }
+  closeModal(); render(); toast(`Added to Bach ${row.bach}'s fix-it list.`);
+}
+async function tickFix(el) {
+  const x = (S.fixit || []).find(y => y.id === +el.dataset.fixdone); if (!x) return;
+  const patch = el.checked ? { done_at: new Date().toISOString(), done_by: myName(), done_user: session?.user?.id || null } : { done_at: null, done_by: null, done_user: null };
+  const { error } = await sb.from('rihct_fixit').update(patch).eq('id', x.id);
+  if (error) { el.checked = !el.checked; return toast(session?.offline || !online ? "No signal. Tick it again when you're back in range." : 'Could not save: ' + error.message); }
+  Object.assign(x, patch); saveCache(); render(); toast(el.checked ? `Done: ${x.what}` : 'Moved back to the fix-it list.');
+}
+
 let toastT;
 function toast(msg) { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 4500); }
 
@@ -1335,6 +1413,8 @@ document.addEventListener('click', async e => {
   if (gnb && isOwner()) { e.preventDefault(); await gnAction(gnb); return; }
   const blb = e.target.closest('[data-blform],[data-blpdf],[data-blcopy],[data-blremove]');
   if (blb && isOwner()) { e.preventDefault(); await blAction(blb); return; }
+  const fa = e.target.closest('[data-fixadd]');
+  if (fa) { e.preventDefault(); openFixForm(fa.dataset.fixadd || ''); return; }
   const mb = e.target.closest('[data-mlog],[data-mdel],[data-mjobdel]');
   if (mb) { e.preventDefault(); await maintAction(mb); return; }
   const ap = e.target.closest('[data-addphone]');
@@ -1372,6 +1452,7 @@ document.addEventListener('click', async e => {
   }
   else if (d.act === 'blsave') saveBl(el);
   else if (d.act === 'msave') saveMaint(el);
+  else if (d.act === 'fxsave') saveFix(el);
   else if (d.act === 'mcfgsave') saveMaintCfg();
   else if (d.act === 'tidesload') loadTidesNow(el);
   else if (d.act === 'tidesfile') document.getElementById('tidefile').click();
@@ -1450,6 +1531,7 @@ document.addEventListener('change', async e => {
     catch (err) { toast('Could not upload: ' + (err.message || err)); }
     return;
   }
+  if (e.target.dataset?.fixdone) return tickFix(e.target);
   if (!e.target.matches('[data-tick]')) return;
   const id = e.target.dataset.tick, on = e.target.checked;
   e.target.closest('.task').classList.toggle('done', on);

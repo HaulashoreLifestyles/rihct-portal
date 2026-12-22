@@ -7,7 +7,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import webpush from "npm:web-push@3.6.7";
-import { parseICS, applySnapshot, nzHour, todayStr, addDays } from "./logic.js";
+import { parseICS, applySnapshot, combineBach, nzHour, todayStr, addDays } from "./logic.js";
 import { parseTideCSV, tideUrl } from "./tides.js";
 
 const cors = {
@@ -110,7 +110,15 @@ Deno.serve(async (req) => {
   const all = results.flatMap((r: any) => r.changes || []);
   const near = all.filter((c: any) => c.start <= soon || (c.was && c.was.start <= soon));
   let sent = 0;
-  if (near.length) {
+  // fix-it jobs marked "before next check-in" that are still open on a bach's check-in day (daily run only)
+  let fixLines: string[] = [];
+  if (body.reason === "cron") {
+    const today = todayStr();
+    const { data: fx } = await db.from("rihct_fixit").select("bach,what,bring").is("done_at", null).eq("urgent", true);
+    fixLines = (fx || []).filter((x: any) => combineBach(x.bach, snaps).some((b: any) => !b.blocked && b.start === today))
+      .map((x: any) => `🛠 Bach ${x.bach}, check-in today: ${x.what}${x.bring ? ` (bring ${x.bring})` : ""}`);
+  }
+  if (near.length || fixLines.length) {
     const label: Record<string, string> = { new: "New", cancelled: "Cancelled", moved: "Moved", updated: "Updated" };
     const fmt = (d: string) => new Date(d + "T00:00:00Z").toLocaleDateString("en-NZ", { day: "numeric", month: "short", timeZone: "UTC" });
     // flag guests on the blacklist or with a guest note (matched by name; the calendar has no phone or email)
@@ -120,9 +128,10 @@ Deno.serve(async (req) => {
     const { data: gn } = await db.from("rihct_guest_notes").select("name");
     const noted = new Set((gn || []).map((x: any) => norm(x.name)));
     near.sort((a: any, b: any) => Number(black.has(norm(b.name)) && b.type === "new") - Number(black.has(norm(a.name)) && a.type === "new"));
-    const lines = near.slice(0, 4).map((c: any) => `${black.has(norm(c.name)) && c.type !== "cancelled" ? "⚠️ BLACKLISTED " : noted.has(norm(c.name)) && c.type !== "cancelled" ? "🔔 " : ""}${label[c.type]}: Bach ${c.bach}, ${c.name}, ${fmt(c.start)}`);
+    const lines = [...fixLines.slice(0, 3)];
+    if (near.length) lines.push(...near.slice(0, 4).map((c: any) => `${black.has(norm(c.name)) && c.type !== "cancelled" ? "⚠️ BLACKLISTED " : noted.has(norm(c.name)) && c.type !== "cancelled" ? "🔔 " : ""}${label[c.type]}: Bach ${c.bach}, ${c.name}, ${fmt(c.start)}`));
     if (near.length > 4) lines.push(`+${near.length - 4} more`);
-    const title = near.length === 1 ? "1 booking change" : `${near.length} booking changes`;
+    const title = !near.length ? "Fix before check-in today" : near.length === 1 ? "1 booking change" : `${near.length} booking changes`;
     sent = await sendAlerts(db, title, lines.join("\n"));
   }
   // keep at least two months of tides ahead (loads this year and next from LINZ when running low)
