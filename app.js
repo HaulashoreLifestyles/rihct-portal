@@ -4,6 +4,7 @@ import {
   BACHES, MONTHS, addDays, diffDays, toD, fromD, mondayOf, todayStr, normName, guestsOf, bkKey,
   bookingsFromCSV, parseICS, allBookings, applySnapshot, tasksFor, combineBach,
 } from './logic.js';
+import { parseTideCSV } from './tides.js';
 
 const SUPABASE_URL = 'https://vszmctacjjcuzxhnylof.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_gB9l5bS9tDtW0ViuQDSx6g_gF6PVHof'; // public by design; data is protected by row level security
@@ -77,6 +78,14 @@ async function loadAll() {
   S.returning = rets ? rets.value : {};
   const sea = settings.data.find(x => x.key === 'season');
   S.season = sea ? sea.value : null;
+  const mc = settings.data.find(x => x.key === 'maint');
+  S.maintCfg = mc ? mc.value : null;
+  const [td, mt] = await Promise.all([
+    sb.from('rihct_tides').select('day,seq,t,h,kind').gte('day', addDays(todayStr(), -40)).lte('day', addDays(todayStr(), 200)).order('day').order('seq').limit(1500),
+    sb.from('rihct_maint').select('*').order('done_on', { ascending: false }).order('id', { ascending: false }).limit(500),
+  ]);
+  if (!td.error) { S.tides = {}; for (const r of td.data) (S.tides[r.day] ||= []).push({ t: r.t, h: +r.h, k: r.kind }); }
+  if (!mt.error) S.maint = mt.data;
   if (isOwner()) { const bl = await sb.from('rihct_blacklist').select('*').order('at', { ascending: false }); if (!bl.error) S.blacklist = bl.data; }
   else S.blacklist = [];
   const gn = await sb.from('rihct_guest_notes').select('*').order('at', { ascending: false });
@@ -447,7 +456,7 @@ function render() {
   const B = bookingsNow();
   const offline = !online ? `<div class="banner">${icon('info')} No signal. Showing the copy saved on this phone${S.loadedAt ? ' from ' + fmtStamp(S.loadedAt) : ''}.${Object.keys(L.pendingTicks || {}).length ? ` ${Object.keys(L.pendingTicks).length} tick${Object.keys(L.pendingTicks).length > 1 ? 's' : ''} will sync when you're back in range.` : ' Ticks you make will sync when you\'re back in range.'}</div>` : '';
   if (!Object.keys(S.snapshots).length && ui.tab !== 'settings') { m.innerHTML = offline + renderWelcome(); return; }
-  m.innerHTML = offline + ({ today: renderToday, calendar: renderCalendar, todos: renderTodos, changes: renderChanges, settings: renderSettings, blacklist: renderBlacklist, guestnotes: renderGuestNotes }[ui.tab])(B);
+  m.innerHTML = offline + ({ today: renderToday, calendar: renderCalendar, todos: renderTodos, changes: renderChanges, settings: renderSettings, blacklist: renderBlacklist, guestnotes: renderGuestNotes, maint: renderMaint }[ui.tab])(B);
   if (ui.tab === 'changes' && S.changes.length) { L.seenChangeId = S.changes[0].id; saveLocal(); setTimeout(renderNav, 1500); }
 }
 
@@ -488,6 +497,7 @@ function taskHTML(t) {
   const done = !!S.ticks[t.id];
   const cb = `<input type="checkbox" data-tick="${esc(t.id)}" ${done ? 'checked' : ''} aria-label="Done">`;
   if (t.kind === 'remind') return `<div class="task remind ${done ? 'done' : ''}">${cb}<span class="bell">🔔</span><div class="txt" data-open="${esc(bkKey(t.b))}">${t.leaving ? 'Before they leave, remind' : 'Remind'} <b>${esc(firstName(t.b.name))}</b> (Bach ${t.b.bach}): ${esc(t.text)}</div></div>`;
+  if (t.kind === 'maint') return `<div class="task maint">${icon('spark')}<div class="txt"><b>${esc(t.cfg.label)} ${t.over > 0 ? 'overdue' : 'due'}</b>${t.last ? ` <span class="phone">(last done ${fmtShort(t.last.done_on)})</span>` : ''}</div><span class="where">Bach ${t.bach}</span><button class="act" data-mlog="${t.bach}" data-job="${esc(t.job)}">Log it</button></div>`;
   if (t.kind === 'text') {
     const b = t.b;
     const ph = b.phone ? `<span class="phone">(${esc(b.phone)})</span>` : `<span class="warn">${b.email ? 'no phone, can email' : 'no phone or email'}</span>`;
@@ -541,10 +551,12 @@ function renderToday(B) {
   const cv = !isOwner() && coverNow() ? `<div class="banner">${icon('date')} You're covering ${fmtRange(coverNow())}${L.solo ? ', on your own' : L.partner ? ' with ' + esc(L.partner) : ''}. <button class="btn sec" data-tab="settings">Change</button></div>` : '';
   return `${who}${cv}${banner}
   <div class="card"><h1>${fmtLong(t)}</h1><div class="sub">Who's in tonight</div><div class="tonight">${cards}</div></div>
+  ${tidesCardHTML()}
   <div class="card"><h2>Today and tomorrow</h2>
     ${dayBlock(t, B, { showEmpty: true, title: 'Today' })}
     ${dayBlock(tm, B, { showEmpty: true, title: 'Tomorrow · ' + fmtLong(tm) })}
   </div>
+  ${maintCardHTML()}
   ${!isOwner() ? '' : `<div class="card"><div class="row"><h2>Data</h2><span class="spacer"></span><button class="btn sec" data-act="check">${icon('turn')} Check now</button><button class="btn ghost" data-tab="settings">${icon('gear')}</button></div>
   <p class="sub" style="margin:6px 0 0">The calendars are checked automatically every morning at 8 am.</p>${statusHTML()}</div>`}`;
 }
@@ -565,7 +577,7 @@ function dayFlag(date, B) { const t = tasksFor(date, B); return t.some(x => x.ki
 function renderCalendar(B) {
   const mode = calMode();
   const seg = `<div class="seg"><button data-cal="week" class="${mode === 'week' ? 'on' : ''}">Week</button><button data-cal="month" class="${mode === 'month' ? 'on' : ''}">Month</button></div>`;
-  const legend = `<div class="legend">${BACHES.map(b => `<span><i class="${BACH_CLASS[b]}"></i>Bach ${b}</span>`).join('')}<span><i class="cblk"></i>Blocked</span><span style="color:var(--dbl-ink)">${icon('bolt')} Double turnover</span><span style="color:var(--turn-ink)">${icon('turn')} Turnover</span></div>`;
+  const legend = `<div class="legend">${BACHES.map(b => `<span><i class="${BACH_CLASS[b]}"></i>Bach ${b}</span>`).join('')}<span><i class="cblk"></i>Blocked</span><span style="color:var(--dbl-ink)">${icon('bolt')} Double turnover</span><span style="color:var(--turn-ink)">${icon('turn')} Turnover</span>${S.tides && Object.keys(S.tides).length ? '<span style="color:var(--tide)">▲ High tide (Auckland)</span>' : ''}</div>`;
   return `<div class="card">${mode === 'month' ? renderMonth(B, seg) : renderWeek(B, seg)}${legend}</div>`;
 }
 function renderMonth(B, seg) {
@@ -583,7 +595,9 @@ function renderMonth(B, seg) {
       const f = dayFlag(d, B);
       const cls = ['dc', d.slice(0, 7) !== anchor.slice(0, 7) ? 'other' : '', d === t ? 'today' : '', f === 'dbl' ? 'dbl' : ''].join(' ');
       const flag = f === 'dbl' ? `<span class="flag">${icon('bolt')}</span>` : f === 'turn' ? `<span class="flag t">${icon('turn')}</span>` : '';
-      return `<div class="${cls}" style="grid-column:${i * 2 + 1}/span 2"><span class="dn">${toD(d).getUTCDate()}</span>${flag}</div>`;
+      const hi = (S.tides?.[d] || []).filter(x => x.k === 'H');
+      const tl = hi.length ? `<span class="tdl" title="High tide ${hi.map(x => fmtT(x.t)).join(' and ')}">▲ ${hi.map(x => fmtT(x.t, true)).join(' ')}</span>` : '';
+      return `<div class="${cls}" style="grid-column:${i * 2 + 1}/span 2"><span class="dn">${toD(d).getUTCDate()}</span>${flag}${tl}</div>`;
     }).join('');
     const wEnd = addDays(w, 7);
     // b.end >= w: a stay that checks out on this week's Monday still shows its check-out morning
@@ -612,7 +626,7 @@ function renderWeek(B, seg) {
   <div class="wv"><div></div>${BACHES.map(b => `<div class="hd ${BACH_CLASS[b]}">Bach ${b}</div>`).join('')}`;
   for (const d of days) {
     const f = dayFlag(d, B), dd = toD(d);
-    html += `<div class="wvrow ${d === t ? 'today' : ''}"><div class="dl ${d === t ? 'today' : ''}"><span class="d1">${DAYS[dd.getUTCDay()].slice(0, 3)}</span><span class="d2">${dd.getUTCDate()}</span>${f === 'dbl' ? `<span class="fl">${icon('bolt')} Double</span>` : f === 'turn' ? `<span class="fl t">${icon('turn')} Turn</span>` : ''}</div>`;
+    html += `<div class="wvrow ${d === t ? 'today' : ''}"><div class="dl ${d === t ? 'today' : ''}"><span class="d1">${DAYS[dd.getUTCDay()].slice(0, 3)}</span><span class="d2">${dd.getUTCDate()}</span>${(S.tides?.[d] || []).filter(x => x.k === 'H').map(x => `<span class="tdw">▲${fmtT(x.t, true)}</span>`).join('')}${f === 'dbl' ? `<span class="fl">${icon('bolt')} Double</span>` : f === 'turn' ? `<span class="fl t">${icon('turn')} Turn</span>` : ''}</div>`;
     for (const bach of BACHES) {
       const out = B.find(b => b.bach === bach && b.end === d && !b.blocked);
       const stay = B.find(b => b.bach === bach && b.start <= d && b.end > d);
@@ -734,6 +748,8 @@ function renderSettings() {
     <div class="btns"><button class="btn pri" data-act="saveregs">Save regulars</button></div>
   </div>
   <div class="card"><h2>Phone alerts</h2><div id="alertBox" class="sub">${alertStatusHTML()}</div></div>
+  ${tideSettingsHTML()}
+  ${maintSettingsHTML()}
   <div class="card"><div class="row"><h2>Guest notes</h2><span class="spacer"></span><button class="btn sec" data-tab="guestnotes">Open (${(S.guestNotes || []).length})</button></div>
     <p class="sub">Reminders for guests who slipped up last time, like leaving rubbish. Not as serious as the blacklist.</p></div>
   <div class="card"><div class="row"><h2>Blacklist</h2><span class="spacer"></span><button class="btn sec" data-tab="blacklist">Open (${(S.blacklist || []).length})</button></div>
@@ -780,7 +796,8 @@ function openBooking(key) {
         ${st.kind === 'same' || st.kind === 'other' ? `<button class="btn ghost" data-ret="no" data-key="${esc(key)}">Not been before</button>` : st.kind === 'checkin' ? `<button class="btn ghost" data-ret="same" data-key="${esc(key)}">↩︎ Been here before</button><button class="btn ghost" data-ret="other" data-key="${esc(key)}">↩︎ Been to another bach</button>` : ''}
         ${blFind(b) ? `<button class="btn ghost bl" data-act="blview">⚠️ View blacklist entry</button>` : `<button class="btn ghost bl" data-blform="${esc(key)}">⚠️ Blacklist guest</button>`}
         <button class="btn ghost" data-gnform="${esc(key)}">🔔 Add a note for next time</button></div>`}
-      ${gnSheetHTML(b, key)}`}
+      ${gnSheetHTML(b, key)}
+      ${tideSheetHTML(b)}`}
       ${b.notes ? `<div class="notes" style="margin-top:18px"><div class="kv">${icon('info')}<div><div class="k">Notes</div><div class="v" style="font-size:15px">${esc(b.notes)}</div></div></div></div>` : ''}
     </div>`;
   document.getElementById('modal').classList.add('on');
@@ -1015,6 +1032,7 @@ function tasksForApp(date, B) {
     const text = [...new Set(prior.map(x => x.remind || x.issue))].join('; ');
     ts.push({ id: `${date}|remind|${b.bach}|${normName(b.name)}`, kind: 'remind', b, text, leaving: !isIn });
   }
+  for (const m of maintDue(B)) if (m.taskDay === date) ts.push({ id: `${date}|maint|${m.bach}|${m.job}`, kind: 'maint', ...m });
   return ts;
 }
 function gnSheetHTML(b, key) {
@@ -1121,6 +1139,178 @@ function askBach(fileName) {
     sheet.addEventListener('click', h);
   });
 }
+/* ---------- tides (Auckland, from LINZ) ---------- */
+// '14:24' -> '2:24pm' (short: '2:24p')
+const fmtT = (t, short) => { const [h, m] = t.split(':').map(Number); const ap = h < 12 ? 'am' : 'pm'; return `${(h % 12) || 12}:${pad(m)}${short ? ap[0] : ap}`; };
+const tidesOf = d => S.tides?.[d] || [];
+const tideWords = d => tidesOf(d).map(x => `${x.k === 'H' ? 'high' : 'low'} ${fmtT(x.t)}`).join(', ');
+function tideRowHTML(d, label) {
+  const ts = tidesOf(d), now = d === todayStr() ? new Date().toTimeString().slice(0, 5) : null;
+  const next = now ? ts.find(x => x.t >= now) : null;
+  return `<div class="tiderow"><div class="tdh">${label}</div><div class="tdl2">${ts.length ? ts.map(x => `<span class="tp ${x.k === 'H' ? 'hi' : 'lo'} ${x === next ? 'nx' : ''} ${now && x.t < now ? 'gone' : ''}">${x.k === 'H' ? '▲ High' : '▼ Low'} <b>${fmtT(x.t)}</b> <small>${x.h.toFixed(1)}m</small></span>`).join('') : '<span class="sub">No tide times loaded for this day.</span>'}</div></div>`;
+}
+function tidesCardHTML() {
+  if (!S.tides || !Object.keys(S.tides).length) return isOwner() ? `<div class="card"><h2>🌊 Tides</h2><p class="sub">Tide times haven't been loaded yet. <button class="btn sec" data-tab="settings">Load them in Settings</button></p></div>` : '';
+  const t = todayStr();
+  return `<div class="card"><h2>🌊 Tides</h2>${tideRowHTML(t, 'Today')}${tideRowHTML(addDays(t, 1), 'Tomorrow')}
+    <p class="sub" style="margin:8px 0 0">Auckland (Waitematā Harbour) times from LINZ, the closest official tide station to Rangitoto.</p></div>`;
+}
+function tideSheetHTML(b) {
+  if (!S.tides || !Object.keys(S.tides).length) return '';
+  const rows = [[b.start, `Arriving ${fmtDay(b.start)}`], [b.end, `Leaving ${fmtDay(b.end)}`]];
+  const copy = rows.filter(([d]) => tidesOf(d).length).map(([d]) => `${DAYS[toD(d).getUTCDay()]} ${toD(d).getUTCDate()} ${MONTHS_LONG[toD(d).getUTCMonth()]}: ${tideWords(d)}`).join('\n');
+  return `<h3 class="ph">🌊 Tides</h3>${rows.map(([d, l]) => tideRowHTML(d, l)).join('')}
+    ${copy ? `<div class="btns"><button class="btn ghost" data-act="copytides" data-txt="${esc('Tides at Rangitoto\n' + copy)}">Copy tides</button></div>` : ''}`;
+}
+function tideSettingsHTML() {
+  const days = Object.keys(S.tides || {}).sort();
+  return `<div class="card"><h2>🌊 Tides</h2>
+    <p class="sub">High and low tides for Auckland (Waitematā Harbour), from LINZ's official tide tables. They show on Today, the calendar and each booking, and are saved on the phone so they work without signal. The 8 am check tops them up automatically each year.</p>
+    <p class="sub">${days.length ? `Loaded on this phone up to ${fmtFull(days.at(-1))}.` : 'Not loaded yet.'}</p>
+    <div class="btns"><button class="btn pri" data-act="tidesload">Load tides from LINZ</button><button class="btn sec" data-act="tidesfile">${icon('up')} Upload a LINZ tide file</button></div>
+    <p class="sub">If loading doesn't work, download the Auckland CSV from <a href="https://www.linz.govt.nz/products-services/tides-and-tidal-streams/tide-predictions" target="_blank" rel="noopener">LINZ tide predictions</a> and upload it here.</p></div>`;
+}
+async function loadTidesNow(btn) {
+  btn.disabled = true; toast('Loading tides from LINZ…');
+  const { data, error } = await sb.functions.invoke('rihct-ical-sync', { body: { reason: 'tides' } });
+  btn.disabled = false;
+  if (error || data?.error) return toast('Could not load tides: ' + (data?.error || error.message));
+  const ok = (data.tides || []).filter(x => x.ok), bad = (data.tides || []).filter(x => !x.ok);
+  await loadAll().catch(() => {}); render();
+  toast(ok.length ? `Tides loaded for ${ok.map(x => x.year).join(' and ')}.${bad.length ? ` ${bad[0].year} isn't available yet.` : ''}` : `LINZ didn't send the tides (${bad.map(x => x.error).join('; ')}). Try uploading the file instead.`);
+}
+async function uploadTides(file) {
+  if (!isOwner()) return;
+  const rows = parseTideCSV(await file.text());
+  if (!rows.length) return toast("That file doesn't look like a LINZ tide table.");
+  for (let i = 0; i < rows.length; i += 500) {
+    const { error } = await sb.from('rihct_tides').upsert(rows.slice(i, i + 500).map(r => ({ day: r.day, seq: r.seq, t: r.t, h: r.h, kind: r.kind })));
+    if (error) return toast('Could not save tides: ' + error.message);
+  }
+  await loadAll().catch(() => {}); render();
+  toast(`${rows.length} tides loaded, ${fmtShort(rows[0].day)} to ${fmtFull(rows.at(-1).day)}.`);
+}
+
+/* ---------- maintenance log (BBQ service, and any other jobs added later) ---------- */
+const DEFAULT_MAINT = {
+  bbq: { label: 'BBQ service', every: 28, items: [['fat', 'Changed the fat tray'], ['stones', 'Replaced the stones in the fat catchment'], ['clean', 'Cleaned the barbecue']] },
+};
+const maintJobs = () => ({ ...DEFAULT_MAINT, ...(S.maintCfg || {}) });
+const lastMaint = (bach, job) => (S.maint || []).find(x => x.bach === bach && x.job === job);
+// each bach and job: when it was last done, when it's next due, and the to-do day
+// (the due day, or today if overdue, moved to the next day without a check-in at that bach, up to a week later)
+function maintDue(B) {
+  const t = todayStr(), out = [];
+  for (const [job, cfg] of Object.entries(maintJobs())) {
+    if (!cfg || !cfg.every) continue;
+    for (const bach of BACHES) {
+      const last = lastMaint(bach, job);
+      const due = last ? addDays(last.done_on, cfg.every) : t;
+      let day = due < t ? t : due;
+      for (let i = 0; i < 7 && B.some(b => b.bach === bach && !b.blocked && b.start === day); i++) day = addDays(day, 1);
+      out.push({ bach, job, cfg, last, due, taskDay: last ? day : null, over: diffDays(due, t) }); // never logged: no to-do until the first service is logged
+    }
+  }
+  return out;
+}
+function maintStatus(m) {
+  if (!m.last) return `<span class="mst over">Not logged yet</span>`;
+  if (m.over > 0) return `<span class="mst over">${m.over} day${m.over > 1 ? 's' : ''} overdue</span>`;
+  const left = -m.over;
+  return `<span class="mst ${left <= 7 ? 'soon' : 'ok'}">${left === 0 ? 'Due today' : `Due in ${left} day${left > 1 ? 's' : ''}`}</span>`;
+}
+function maintCardHTML() {
+  const ms = maintDue(bookingsNow());
+  return `<div class="card"><div class="row"><h2>🔧 Maintenance</h2><span class="spacer"></span><button class="btn sec" data-tab="maint">Log and history</button></div>
+    ${ms.map(m => `<div class="mrow"><div><b>Bach ${m.bach}</b> · ${esc(m.cfg.label)}<div class="sub">${m.last ? `Done ${fmtShort(m.last.done_on)}${m.last.by_name ? ' by ' + esc(m.last.by_name) : ''} · next ${fmtShort(m.due)}` : 'No service logged yet'}</div></div>${maintStatus(m)}</div>`).join('')}</div>`;
+}
+function renderMaint() {
+  const jobs = maintJobs(), ms = maintDue(bookingsNow());
+  const hist = (S.maint || []).map(x => {
+    const cfg = jobs[x.job] || { label: x.job, items: [] };
+    const names = (x.items || []).map(k => (cfg.items.find(i => i[0] === k) || [k, k])[1]);
+    const mine = isOwner() || x.user_id === session?.user?.id;
+    return `<div class="chg"><div class="row"><b>${fmtDay(x.done_on)}</b><span class="sub">· Bach ${x.bach} · ${esc(cfg.label)}${x.by_name ? ' · ' + esc(x.by_name) : ''}</span><span class="spacer"></span>${mine ? `<button class="btn ghost" data-mdel="${x.id}" style="padding:4px 10px;font-size:13px">Remove</button>` : ''}</div>
+      ${names.length ? `<div class="w">✓ ${names.map(esc).join(' · ')}</div>` : ''}${x.note ? `<div class="w">${esc(x.note)}</div>` : ''}</div>`;
+  }).join('');
+  return `<div class="card"><h1>🔧 Maintenance</h1>
+    ${ms.map(m => `<div class="mrow"><div><b>Bach ${m.bach}</b> · ${esc(m.cfg.label)}<div class="sub">${m.last ? `Done ${fmtShort(m.last.done_on)}${m.last.by_name ? ' by ' + esc(m.last.by_name) : ''} · every ${m.cfg.every} days · next ${fmtShort(m.due)}` : `Every ${m.cfg.every} days`}</div></div>${maintStatus(m)}<button class="btn pri" data-mlog="${m.bach}" data-job="${esc(m.job)}" style="padding:6px 14px">Log</button></div>`).join('')}</div>
+  <div class="card"><h2>History</h2>${hist || '<p class="sub">Nothing logged yet.</p>'}</div>`;
+}
+function openMaintForm(bach, job) {
+  const jobs = maintJobs(), cfg = jobs[job] || jobs.bbq;
+  document.getElementById('sheet').innerHTML = `
+    <div class="sh">${icon('spark')}<h2>Log ${esc(cfg.label)}</h2><button class="iconbtn" data-act="close" aria-label="Close">${icon('x')}</button></div>
+    <div class="bd" id="mform" data-job="${esc(job)}">
+      <div class="coveradd"><label>Bach<select id="mBach">${BACHES.map(b => `<option ${b === bach ? 'selected' : ''}>${b}</option>`).join('')}</select></label>
+        <label>Date done<input type="date" id="mDate" value="${todayStr()}" max="${todayStr()}"></label></div>
+      <h3 class="ph">What was done</h3>
+      ${cfg.items.map(([k, l]) => `<label class="chk"><input type="checkbox" data-mitem="${esc(k)}" checked> ${esc(l)}</label>`).join('')}
+      <label style="display:block;margin-top:12px">Note (optional)<textarea id="mNote" placeholder="e.g. stones running low, gas bottle half full"></textarea></label>
+      <div class="btns"><button class="btn pri" data-act="msave">Save</button></div>
+      <p class="sub">Logged as ${esc(myName())}. The next one will be due in ${cfg.every} days.</p>
+    </div>`;
+  document.getElementById('modal').classList.add('on');
+}
+async function saveMaint(btn) {
+  const f = document.getElementById('mform'), job = f.dataset.job;
+  const row = { bach: document.getElementById('mBach').value, job, done_on: document.getElementById('mDate').value || todayStr(),
+    items: [...f.querySelectorAll('[data-mitem]:checked')].map(x => x.dataset.mitem), note: document.getElementById('mNote').value.trim() || null, by_name: myName() };
+  btn.disabled = true;
+  const { data, error } = await sb.from('rihct_maint').insert(row).select().single();
+  btn.disabled = false;
+  if (error) return toast(session?.offline || !online ? "No signal. Log it again when you're back in range." : 'Could not save: ' + error.message);
+  S.maint = [data, ...(S.maint || [])].sort((a, b) => a.done_on < b.done_on ? 1 : a.done_on > b.done_on ? -1 : b.id - a.id);
+  saveCache(); closeModal(); render();
+  toast(`${maintJobs()[job]?.label || 'Job'} logged for Bach ${row.bach}. Next due ${fmtShort(addDays(row.done_on, maintJobs()[job]?.every || 28))}.`);
+}
+async function maintAction(el) {
+  const d = el.dataset;
+  if (d.mlog) return openMaintForm(d.mlog, d.job || 'bbq');
+  if (d.mdel) {
+    const { error } = await sb.from('rihct_maint').delete().eq('id', +d.mdel);
+    if (error) return toast('Could not remove: ' + error.message);
+    S.maint = (S.maint || []).filter(x => x.id !== +d.mdel); saveCache(); render(); toast('Entry removed.');
+  }
+  if (d.mjobdel && isOwner()) {
+    const value = { ...(S.maintCfg || {}), [d.mjobdel]: null };
+    const { error } = await sb.from('rihct_settings').upsert({ key: 'maint', value, updated_at: new Date().toISOString() });
+    if (error) return toast('Could not save: ' + error.message);
+    S.maintCfg = value; saveCache(); render(); toast('Job removed. Its past entries stay in the history.');
+  }
+}
+function maintSettingsHTML() {
+  const jobs = Object.entries(maintJobs()).filter(([, c]) => c);
+  return `<div class="card"><h2>🔧 Maintenance jobs</h2>
+    <p class="sub">How often each job is due. When one is due, it shows on the to-do list for each bach, on a day with no check-in. Quincy, Steph and helpers on cover can all log jobs.</p>
+    ${jobs.map(([k, c]) => `<div class="tplbox" data-mjob="${esc(k)}"><div class="hd2" style="display:flex;align-items:center;gap:8px">${esc(c.label)}${k === 'bbq' ? '' : `<span class="spacer"></span><a href="#" data-mjobdel="${esc(k)}" style="font-weight:400;font-size:13px">Remove</a>`}</div>
+      <div class="coveradd"><label>Every<input type="number" min="1" max="730" data-mevery value="${c.every}" style="width:90px"></label><span class="sub" style="align-self:center">days</span></div>
+      <label style="display:block">Checklist, one per line<textarea data-mitems>${esc(c.items.map(i => i[1]).join('\n'))}</textarea></label></div>`).join('')}
+    <details class="solo"><summary>+ Add another job</summary>
+      <div class="tplbox" data-mjob="new"><label style="display:block">Job name<input type="text" data-mlabel placeholder="e.g. Check smoke alarms"></label>
+      <div class="coveradd"><label>Every<input type="number" min="1" max="730" data-mevery value="90" style="width:90px"></label><span class="sub" style="align-self:center">days</span></div>
+      <label style="display:block">Checklist, one per line<textarea data-mitems placeholder="Tested each alarm&#10;Replaced batteries if needed"></textarea></label></div></details>
+    <div class="btns"><button class="btn pri" data-act="mcfgsave">Save jobs</button></div></div>`;
+}
+async function saveMaintCfg() {
+  const value = { ...(S.maintCfg || {}) };
+  const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30);
+  for (const box of document.querySelectorAll('[data-mjob]')) {
+    let k = box.dataset.mjob;
+    const every = Math.max(1, +box.querySelector('[data-mevery]').value || 28);
+    const lines = box.querySelector('[data-mitems]').value.split('\n').map(x => x.trim()).filter(Boolean);
+    let label;
+    if (k === 'new') { label = box.querySelector('[data-mlabel]').value.trim(); if (!label) continue; k = slug(label) || 'job'; }
+    else label = maintJobs()[k].label;
+    const old = maintJobs()[k]?.items || [];
+    const items = lines.map(l => old.find(i => i[1] === l) || [slug(l) || l, l]);
+    value[k] = { label, every, items };
+  }
+  const { error } = await sb.from('rihct_settings').upsert({ key: 'maint', value, updated_at: new Date().toISOString() });
+  if (error) return toast('Could not save: ' + error.message);
+  S.maintCfg = value; saveCache(); render(); toast('Maintenance jobs saved for both phones.');
+}
+
 let toastT;
 function toast(msg) { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 4500); }
 
@@ -1145,6 +1335,8 @@ document.addEventListener('click', async e => {
   if (gnb && isOwner()) { e.preventDefault(); await gnAction(gnb); return; }
   const blb = e.target.closest('[data-blform],[data-blpdf],[data-blcopy],[data-blremove]');
   if (blb && isOwner()) { e.preventDefault(); await blAction(blb); return; }
+  const mb = e.target.closest('[data-mlog],[data-mdel],[data-mjobdel]');
+  if (mb) { e.preventDefault(); await maintAction(mb); return; }
   const ap = e.target.closest('[data-addphone]');
   if (ap && isOwner()) { e.preventDefault(); await savePhone(ap.dataset.addphone, !!ap.dataset.clear); return; }
   const pb = e.target.closest('[data-approve],[data-decline],[data-addcover],[data-uncover],[data-rmhelper]');
@@ -1179,6 +1371,11 @@ document.addEventListener('click', async e => {
     toast(`Texts will be signed by ${L.me || 'you'}${L.solo ? ', on your own' : L.partner ? ' with ' + L.partner : ''}.`);
   }
   else if (d.act === 'blsave') saveBl(el);
+  else if (d.act === 'msave') saveMaint(el);
+  else if (d.act === 'mcfgsave') saveMaintCfg();
+  else if (d.act === 'tidesload') loadTidesNow(el);
+  else if (d.act === 'tidesfile') document.getElementById('tidefile').click();
+  else if (d.act === 'copytides') { const txt = el.dataset.txt; try { await navigator.clipboard.writeText(txt); toast('Tides copied. Paste them into your message.'); } catch { toast(txt); } }
   else if (d.act === 'gnsave') saveGn(el);
   else if (d.act === 'blview') { closeModal(); ui.tab = 'blacklist'; render(); window.scrollTo(0, 0); }
   else if (d.act === 'saveseason') {
@@ -1264,6 +1461,7 @@ document.addEventListener('change', async e => {
   catch { online = false; toast("No signal. Saved on this phone, and it'll sync when you're back in range."); renderNav(); }
 });
 document.getElementById('uploadBtn').addEventListener('click', () => document.getElementById('file').click());
+document.getElementById('tidefile').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) uploadTides(f); });
 document.getElementById('file').addEventListener('change', e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) importFiles(f); });
 document.addEventListener('dragover', e => { e.preventDefault(); document.getElementById('drop')?.classList.add('over'); });
 document.addEventListener('dragleave', () => document.getElementById('drop')?.classList.remove('over'));

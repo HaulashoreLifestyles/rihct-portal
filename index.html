@@ -24,7 +24,7 @@
   --text-bg:#f1e8fd; --text-ink:#8a3ad6;
   --clean-bg:#dcfce7; --clean-ink:#15803d;
   --turn-bg:#dbeafe; --turn-ink:#1d4ed8;
-  --dbl-bg:#fde2e2; --dbl-ink:#c81e1e;
+  --dbl-bg:#fde2e2; --dbl-ink:#c81e1e; --tide:#0e7490;
   --radius:14px;
   --safe-b:env(safe-area-inset-bottom,0px);
 }
@@ -252,6 +252,27 @@ details.solo summary{font-weight:700;cursor:pointer;color:var(--navy)}
 .creg{background:#fff6dc;border-color:#e3b74a;color:#8a5a00}
 .tplbox .hd2{display:inline-block;font-weight:800;font-size:13px;border:1px solid;border-radius:8px;padding:4px 10px;margin-bottom:6px}
 footer{text-align:center;color:var(--muted);font-size:13px;padding:10px 0 30px}
+.tiderow{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--line)}
+.tiderow:first-of-type{border-top:0}
+.tdh{font-weight:700;min-width:86px;font-size:14px;padding-top:4px}
+@media (max-width:640px){.tiderow{flex-direction:column;gap:6px}.tdh{padding-top:0}.tp{font-size:13px;padding:4px 7px}}
+.tdl2{display:flex;flex-wrap:wrap;gap:6px}
+.tp{border-radius:8px;padding:4px 9px;font-size:14px;background:#eef6fb;color:#0f5a7a}
+.tp.lo{background:#f3f4f6;color:#4b5563}
+.tp small{opacity:.75}
+.tp.gone{opacity:.45}
+.tp.nx{outline:2px solid var(--tide)}
+.dc .tdl{position:absolute;left:6px;right:4px;bottom:2px;font-size:10.5px;color:var(--tide);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;z-index:3;pointer-events:none}
+@media (max-width:640px){.dc .tdl{display:none}}
+@media (min-width:641px){.wk{grid-template-rows:30px repeat(3,30px) 17px}}
+.wv .dl .tdw{font-size:10.5px;color:var(--tide);font-weight:600;line-height:1.25;white-space:nowrap}
+.mrow{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
+.mrow>div:first-child{flex:1;min-width:0}
+.mrow:first-of-type{border-top:0}
+.mst{font-size:12.5px;font-weight:700;border-radius:999px;padding:3px 10px;white-space:nowrap}
+.mst.ok{background:#dcfce7;color:#166534}.mst.soon{background:#fef3c7;color:#92400e}.mst.over{background:var(--dbl-bg);color:var(--dbl-ink)}
+.task.maint{background:#fef3c7;color:#92400e}
+.task.maint .act{color:#92400e}
 </style>
 </head>
 <body>
@@ -293,6 +314,7 @@ footer{text-align:center;color:var(--muted);font-size:13px;padding:10px 0 30px}
 
 <nav class="bottom" id="bottomnav"></nav>
 
+<input type="file" id="tidefile" accept=".csv,text/csv" class="hidden">
 <input type="file" id="file" accept=".csv,.ics,text/csv,text/calendar" multiple class="hidden">
 
 <div class="modal" id="modal"><div class="sheet" id="sheet"></div></div>
