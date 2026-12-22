@@ -281,6 +281,27 @@ footer{text-align:center;color:var(--muted);font-size:13px;padding:10px 0 30px}
 .bringbox{background:#f8fafc;border:1px dashed var(--line);border-radius:10px;padding:10px 12px;margin-top:6px;font-size:14px}
 .bringbox ul{margin:6px 0 0;padding-left:20px}
 .tn .fxb{color:#9a3412;font-weight:700}
+.fl2{font-weight:700;font-size:14px;margin:16px 0 8px;color:var(--ink)}
+.fl2 small{font-weight:400;color:var(--muted);margin-left:4px}
+.fform .fl2:first-child{margin-top:4px}
+.pick{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#sheet label.pk{display:block;margin:0;cursor:pointer}
+.pk input,.opt input,.photobtn input{position:absolute;opacity:0;pointer-events:none;width:1px;height:1px}
+.pk span{display:block;text-align:center;padding:12px 4px;border:2px solid var(--b-edge,var(--line));border-radius:12px;font-weight:800;font-size:15px;background:#fff;color:var(--ink);transition:.15s}
+.pk.c78{--b-edge:var(--b78-edge);background:none}.pk.c114{--b-edge:var(--b114-edge);background:none}.pk.c52{--b-edge:var(--b52-edge);background:none}
+.pk.c78 input:checked+span{background:var(--b78);color:var(--b78-ink);border-color:var(--b78-ink)}
+.pk.c114 input:checked+span{background:var(--b114);color:var(--b114-ink);border-color:var(--b114-ink)}
+.pk.c52 input:checked+span{background:var(--b52);color:var(--b52-ink);border-color:var(--b52-ink)}
+.pk input:checked+span::before{content:'✓ '}
+.opts{display:grid;gap:8px}
+#sheet label.opt{display:block;margin:0;cursor:pointer;font-weight:400}
+.opt span{display:grid;gap:2px;padding:12px 14px;border:2px solid var(--line);border-radius:12px;background:#fff}
+.opt small{color:var(--muted);font-size:13px}
+.opt input:checked+span{border-color:var(--navy);background:#f1f5fb}
+.fin{font:inherit;font-size:16px;padding:11px 12px;border:1px solid var(--line);border-radius:10px;width:100%;box-sizing:border-box}
+#sheet label.photobtn{display:block;margin:0;cursor:pointer}
+.photobtn span{display:block;text-align:center;padding:12px;border:2px dashed #b6c7e3;border-radius:12px;color:var(--blue-dark);font-weight:700}
+.btn.wide{width:100%;justify-content:center;margin-top:18px;padding:13px}
 </style>
 </head>
 <body>

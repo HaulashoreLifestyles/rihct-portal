@@ -1248,8 +1248,8 @@ function openMaintForm(bach, job) {
   document.getElementById('sheet').innerHTML = `
     <div class="sh">${icon('spark')}<h2>Log ${esc(cfg.label)}</h2><button class="iconbtn" data-act="close" aria-label="Close">${icon('x')}</button></div>
     <div class="bd" id="mform" data-job="${esc(job)}">
-      <div class="coveradd"><label>Bach<select id="mBach">${BACHES.map(b => `<option ${b === bach ? 'selected' : ''}>${b}</option>`).join('')}</select></label>
-        <label>Date done<input type="date" id="mDate" value="${todayStr()}" max="${todayStr()}"></label></div>
+      ${bachPicker('mBach', bach)}
+      <label>Date done<input type="date" id="mDate" value="${todayStr()}" max="${todayStr()}"></label>
       <h3 class="ph">What was done</h3>
       ${cfg.items.map(([k, l]) => `<label class="chk"><input type="checkbox" data-mitem="${esc(k)}" checked> ${esc(l)}</label>`).join('')}
       <label style="display:block;margin-top:12px">Note (optional)<textarea id="mNote" placeholder="e.g. stones running low, gas bottle half full"></textarea></label>
@@ -1260,7 +1260,7 @@ function openMaintForm(bach, job) {
 }
 async function saveMaint(btn) {
   const f = document.getElementById('mform'), job = f.dataset.job;
-  const row = { bach: document.getElementById('mBach').value, job, done_on: document.getElementById('mDate').value || todayStr(),
+  const row = { bach: pickedBach('mBach'), job, done_on: document.getElementById('mDate').value || todayStr(),
     items: [...f.querySelectorAll('[data-mitem]:checked')].map(x => x.dataset.mitem), note: document.getElementById('mNote').value.trim() || null, by_name: myName() };
   btn.disabled = true;
   const { data, error } = await sb.from('rihct_maint').insert(row).select().single();
@@ -1352,26 +1352,35 @@ function renderFixit() {
   <div class="card"><h2>Done</h2>${done.length ? done.map(x => fixLineHTML(x)).join('') : '<p class="sub">Nothing done yet.</p>'}
     ${done.length ? '<p class="sub">Untick a job if it was ticked by mistake.</p>' : ''}</div>`;
 }
+const bachPicker = (name, sel) => `<div class="fl2">Which bach</div><div class="pick">${BACHES.map(b => `<label class="pk ${BACH_CLASS[b]}"><input type="radio" name="${name}" value="${b}" ${b === sel ? 'checked' : ''}><span>Bach ${b}</span></label>`).join('')}</div>`;
+const pickedBach = name => document.querySelector(`[name=${name}]:checked`)?.value;
 function openFixForm(bach) {
   document.getElementById('sheet').innerHTML = `
     <div class="sh">🛠<h2>Add a fix-it job</h2><button class="iconbtn" data-act="close" aria-label="Close">${icon('x')}</button></div>
-    <div class="bd">
-      <div class="coveradd"><label>Bach<select id="fxBach">${BACHES.map(b => `<option ${b === bach ? 'selected' : ''}>${b}</option>`).join('')}</select></label></div>
-      <label style="display:block;margin-top:10px">What needs doing<textarea id="fxWhat" placeholder="e.g. Back room light bulb is out"></textarea></label>
-      <h3 class="ph">When</h3>
-      <label class="chk"><input type="radio" name="fxWhen" value="1" checked> Before the next check-in</label>
-      <label class="chk"><input type="radio" name="fxWhen" value="0"> When possible</label>
-      <label style="display:block;margin-top:10px">Bring over (optional)<input type="text" id="fxBring" placeholder="e.g. 12V light bulb"></label>
-      <label style="display:block;margin-top:10px">Photos (optional)<input type="file" id="fxPhotos" accept="image/*" multiple></label>
-      <div class="btns"><button class="btn pri" data-act="fxsave">Save</button></div>
-      <p class="sub">Added by ${esc(myName())}. It shows on Today and in the to-dos until someone ticks it off.</p>
+    <div class="bd fform">
+      ${bachPicker('fxBach', bach)}
+      <div class="fl2">What needs doing</div>
+      <textarea id="fxWhat" rows="3" placeholder="e.g. Back room light bulb is out"></textarea>
+      <div class="fl2">When</div>
+      <div class="opts">
+        <label class="opt"><input type="radio" name="fxWhen" value="1" checked><span><b>⏰ Before next check-in</b><small>Shows in the to-dos and the morning alert</small></span></label>
+        <label class="opt"><input type="radio" name="fxWhen" value="0"><span><b>🗓 When possible</b><small>Stays on the list, no reminders</small></span></label>
+      </div>
+      <div class="fl2">🎒 Bring over <small>optional</small></div>
+      <input type="text" id="fxBring" class="fin" placeholder="e.g. 12V light bulb">
+      <div class="fl2">📷 Photos <small>optional</small></div>
+      <label class="photobtn"><input type="file" id="fxPhotos" accept="image/*" multiple><span id="fxPhotoLbl">Add photos</span></label>
+      <button class="btn pri wide" data-act="fxsave">Save job</button>
+      <p class="sub" style="text-align:center">Added by ${esc(myName())}. Stays on the list until someone ticks it off.</p>
     </div>`;
   document.getElementById('modal').classList.add('on');
 }
 async function saveFix(btn) {
   const what = document.getElementById('fxWhat').value.trim();
   if (!what) return toast('Say what needs doing first.');
-  const row = { bach: document.getElementById('fxBach').value, what, urgent: document.querySelector('[name=fxWhen]:checked').value === '1',
+  const bach = pickedBach('fxBach');
+  if (!bach) return toast('Pick which bach first.');
+  const row = { bach, what, urgent: document.querySelector('[name=fxWhen]:checked').value === '1',
     bring: document.getElementById('fxBring').value.trim() || null, added_by: myName() };
   const files = [...document.getElementById('fxPhotos').files];
   btn.disabled = true;
@@ -1532,6 +1541,7 @@ document.addEventListener('change', async e => {
     return;
   }
   if (e.target.dataset?.fixdone) return tickFix(e.target);
+  if (e.target.id === 'fxPhotos') { const n = e.target.files.length; document.getElementById('fxPhotoLbl').textContent = n ? `${n} photo${n > 1 ? 's' : ''} added ✓` : 'Add photos'; return; }
   if (!e.target.matches('[data-tick]')) return;
   const id = e.target.dataset.tick, on = e.target.checked;
   e.target.closest('.task').classList.toggle('done', on);
