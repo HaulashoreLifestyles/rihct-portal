@@ -53,6 +53,7 @@ const changeFromRow = r => ({ id: r.id, at: r.at, bach: r.bach, type: r.type, na
 
 async function loadAll() {
   try { await flushTicks(); } catch {}
+  try { await flushOutbox(); } catch {}
   const [snap, ticks, changes, settings] = await Promise.all([
     sb.from('rihct_snapshots').select('bach,kind,at,bookings,coverage'),
     sb.from('rihct_ticks').select('id,done_at').gte('id', addDays(todayStr(), -60)),
@@ -92,6 +93,7 @@ async function loadAll() {
   else S.blacklist = [];
   const gn = await sb.from('rihct_guest_notes').select('*').order('at', { ascending: false });
   if (!gn.error) S.guestNotes = gn.data;
+  keepPending();
   if (!L.started) { L.started = true; L.seenChangeId = S.changes[0]?.id || 0; saveLocal(); } // first sign-in on this device: start fresh
   S.loadedAt = new Date().toISOString();
   online = true;
@@ -168,7 +170,7 @@ async function backOnline() {
   queueReload();
 }
 window.addEventListener('online', () => setTimeout(backOnline, 1500));
-setInterval(() => { if (Object.keys(L.pendingTicks || {}).length || !online) backOnline(); }, 60000);
+setInterval(() => { if (outboxCount() || !online) backOnline(); }, 60000);
 
 async function flushTicks() {
   const P = L.pendingTicks || {};
@@ -456,7 +458,7 @@ function render() {
   if (member == null) { m.innerHTML = `<div class="card"><p class="sub">Loading…</p></div>`; return; }
   if (!isOwner() && !coverNow() && ui.tab !== 'settings') { m.innerHTML = renderNotCovering(); return; }
   const B = bookingsNow();
-  const offline = !online ? `<div class="banner">${icon('info')} No signal. Showing the copy saved on this phone${S.loadedAt ? ' from ' + fmtStamp(S.loadedAt) : ''}.${Object.keys(L.pendingTicks || {}).length ? ` ${Object.keys(L.pendingTicks).length} tick${Object.keys(L.pendingTicks).length > 1 ? 's' : ''} will sync when you're back in range.` : ' Ticks you make will sync when you\'re back in range.'}</div>` : '';
+  const offline = !online ? `<div class="banner">${icon('info')} No signal. Showing the copy saved on this phone${S.loadedAt ? ' from ' + fmtStamp(S.loadedAt) : ''}.${outboxCount() ? ` ${outboxCount()} change${outboxCount() > 1 ? 's' : ''} will sync when you're back in range.` : ' Anything you add, tick or change will sync when you\'re back in range.'}</div>` : '';
   if (!Object.keys(S.snapshots).length && ui.tab !== 'settings') { m.innerHTML = offline + renderWelcome(); return; }
   m.innerHTML = offline + ({ today: renderToday, calendar: renderCalendar, todos: renderTodos, changes: renderChanges, settings: renderSettings, blacklist: renderBlacklist, guestnotes: renderGuestNotes, maint: renderMaint, fixit: renderFixit }[ui.tab])(B);
   if (ui.tab === 'changes' && S.changes.length) { L.seenChangeId = S.changes[0].id; saveLocal(); setTimeout(renderNav, 1500); }
@@ -838,13 +840,13 @@ async function savePhone(key, clear) {
   if (!clear && num.replace(/\D/g, '').length < 7) { toast('That phone number looks too short.'); return; }
   const value = { ...(S.phones || {}) };
   if (clear) delete value[phoneKey(b)]; else value[phoneKey(b)] = num;
-  const { error } = await sb.from('rihct_settings').upsert({ key: 'phones', value, updated_at: new Date().toISOString() });
+  const { error } = await put({ table: 'rihct_settings', op: 'upsert', row: { key: 'phones', value, updated_at: new Date().toISOString() }, dedupe: 'set:phones' });
   if (error) { toast('Could not save: ' + error.message); return; }
   S.phones = value; saveCache(); render(); openBooking(key);
   toast(clear ? 'Phone number removed.' : `Saved. ${firstName(b.name)} can now be texted from both phones.`);
 }
 async function saveRegulars(value, msg) {
-  const { error } = await sb.from('rihct_settings').upsert({ key: 'regulars', value, updated_at: new Date().toISOString() });
+  const { error } = await put({ table: 'rihct_settings', op: 'upsert', row: { key: 'regulars', value, updated_at: new Date().toISOString() }, dedupe: 'set:regulars' });
   if (error) { toast('Could not save: ' + error.message); return; }
   S.regulars = value; saveCache(); render(); if (msg) toast(msg);
 }
@@ -930,13 +932,12 @@ async function saveBl(btn) {
   if (!reasons.length) { toast('Tick at least one reason.'); return; }
   btn.disabled = true; btn.textContent = 'Saving…';
   try {
-    const { data, error } = await sb.from('rihct_blacklist').insert({
+    const files = [...(document.getElementById('blPhotos').files || [])];
+    const { data, error } = await put({ table: 'rihct_blacklist', op: 'insert', prefix: '', row: {
       name: b.name.trim(), email: b.email || null, phone: b.phone || null, bach: b.bach, start_date: b.start, end_date: b.end,
       reasons, notes: notes || null, added_by_name: L.me || null,
-    }).select().single();
+    } }, files);
     if (error) throw error;
-    const files = [...(document.getElementById('blPhotos').files || [])];
-    if (files.length) data.photos = await uploadPhotos(data.id, files);
     S.blacklist = [data, ...(S.blacklist || [])]; saveCache();
     closeModal(); ui.tab = 'blacklist'; render(); window.scrollTo(0, 0);
     toast(`${firstName(b.name)} is on the blacklist.`);
@@ -974,39 +975,28 @@ function renderBlacklist() {
 // evidence report: opens a printable page; choose Save as PDF in the print screen
 async function blReport(id) {
   const x = (S.blacklist || []).find(y => y.id === id); if (!x) return;
-  const w = window.open('', '_blank');
-  if (!w) { toast('Allow pop-ups for this app to save the report.'); return; }
-  w.document.write('<p style="font:16px system-ui;padding:20px">Preparing report…</p>');
+  toast('Preparing report…');
   try { await loadPhotoUrls([x]); } catch {}
   const rows = [['Guest', x.name], ['Bach', x.bach], ['Stay', x.start_date ? `${fmtFull(x.start_date)} to ${fmtFull(x.end_date)}` : ''], ['Email', x.email], ['Phone', x.phone],
     ['Reason', (x.reasons || []).join(', ')], ['What happened', x.notes], ['Reported', `${fmtStamp(x.at)}${x.added_by_name ? ' by ' + x.added_by_name : ''}`]].filter(r => r[1]);
-  w.document.open();
-  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Blacklist report – ${esc(x.name)}</title>
-    <style>body{font:15px/1.5 -apple-system,system-ui,sans-serif;color:#111;max-width:760px;margin:24px auto;padding:0 18px}h1{font-size:22px;margin:0 0 4px}
-    table{border-collapse:collapse;width:100%;margin:16px 0}td{border:1px solid #ccc;padding:8px;vertical-align:top}td:first-child{width:140px;font-weight:600;background:#f5f5f5}
-    img{width:100%;margin:10px 0;page-break-inside:avoid;border:1px solid #ddd}.bar{position:sticky;top:0;background:#fff;padding:8px 0}@media print{.bar{display:none}}
-    button{font:inherit;padding:10px 16px;border-radius:10px;border:0;background:#2f6fb0;color:#fff}</style></head><body>
-    <div class="bar"><button onclick="print()">Save as PDF / Print</button></div>
-    <h1>Blacklisted guest report</h1><div>RIHCT baches, Rangitoto Island · prepared ${fmtStamp(new Date().toISOString())}</div>
-    <table>${rows.map(r => `<tr><td>${esc(r[0])}</td><td>${esc(r[1]).replace(/\n/g, '<br>')}</td></tr>`).join('')}</table>
+  showDoc('Blacklist report', `<h1>Blacklisted guest report</h1><div>RIHCT baches, Rangitoto Island · prepared ${fmtStamp(new Date().toISOString())}</div>
+    <table>${rows.map(r => `<tr><td class="lbl">${esc(r[0])}</td><td>${esc(r[1]).replace(/\n/g, '<br>')}</td></tr>`).join('')}</table>
     ${(x.photos || []).length ? `<h2 style="font-size:18px">Photos (${x.photos.length})</h2>${x.photos.map(p => photoUrls[p] ? `<img src="${esc(photoUrls[p])}">` : '').join('')}` : ''}
-    </body></html>`);
-  w.document.close();
+`);
 }
 async function blAction(el) {
   const d = el.dataset;
   if (d.blform) return openBlForm(d.blform);
   if (d.blpdf) return blReport(+d.blpdf);
   if (d.blcopy) {
-    const x = S.blacklist.find(y => y.id === +d.blcopy);
+    const x = S.blacklist.find(y => y.id === idOf(d.blcopy));
     try { await navigator.clipboard.writeText(blText(x)); toast('Details copied.'); } catch { toast('Could not copy on this device.'); }
     return;
   }
   if (d.blremove) {
-    const x = S.blacklist.find(y => y.id === +d.blremove);
+    const x = S.blacklist.find(y => y.id === idOf(d.blremove));
     if (!confirm(`Take ${x.name} off the blacklist? Their photos will be deleted too.`)) return;
-    if ((x.photos || []).length) await sb.storage.from('rihct-evidence').remove(x.photos);
-    const { error } = await sb.from('rihct_blacklist').delete().eq('id', x.id);
+    const { error } = await put({ table: 'rihct_blacklist', op: 'delete', id: x.id, removePhotos: x.photos || [] });
     if (error) return toast('Could not remove: ' + error.message);
     S.blacklist = S.blacklist.filter(y => y.id !== x.id); saveCache(); render(); toast(`${x.name} removed from the blacklist.`);
   }
@@ -1070,14 +1060,13 @@ async function saveGn(btn) {
   const issue = form.querySelector('[data-gnissue].on')?.dataset.gnissue || 'Other';
   btn.disabled = true; btn.textContent = 'Saving…';
   try {
-    const { data, error } = await sb.from('rihct_guest_notes').insert({
+    const files = [...(document.getElementById('gnPhotos').files || [])];
+    const { data, error } = await put({ table: 'rihct_guest_notes', op: 'insert', prefix: 'notes/', row: {
       name: b.name.trim(), email: b.email || null, phone: b.phone || null, bach: b.bach, start_date: b.start, end_date: b.end, issue,
       remind: document.getElementById('gnRemind').value.trim() || null, text_line: document.getElementById('gnLine').value.trim() || null,
       notes: document.getElementById('gnNotes').value.trim() || null, added_by_name: L.me || null,
-    }).select().single();
+    } }, files);
     if (error) throw error;
-    const files = [...(document.getElementById('gnPhotos').files || [])];
-    if (files.length) data.photos = await uploadPhotos(data.id, files, [], 'rihct_guest_notes', 'notes/');
     S.guestNotes = [data, ...(S.guestNotes || [])]; saveCache(); render(); openBooking(key);
     toast(`Saved. You'll get a reminder next time ${firstName(b.name)} books.`);
   } catch (e) { btn.disabled = false; btn.textContent = 'Save note'; toast('Could not save: ' + (e.message || e)); }
@@ -1087,14 +1076,16 @@ async function promoteGn(key) {
   const list = gnFor(b);
   if (!confirm(`Move ${b.name.trim()} to the blacklist? Their ${list.length} note${list.length > 1 ? 's' : ''} and photos go with them.`)) return;
   const first = list[list.length - 1];
-  const { data, error } = await sb.from('rihct_blacklist').insert({
+  const { data, error } = await put({ table: 'rihct_blacklist', op: 'insert', row: {
     name: b.name.trim(), email: b.email || first.email, phone: b.phone || first.phone, bach: first.bach, start_date: first.start_date, end_date: first.end_date,
     reasons: [...new Set(list.map(x => x.issue))],
     notes: list.slice().reverse().map(x => `${x.start_date ? fmtFull(x.start_date) + ', Bach ' + x.bach + ': ' : ''}${x.issue}${x.notes ? ' – ' + x.notes : ''}`).join('\n'),
     photos: list.flatMap(x => x.photos || []), added_by_name: L.me || null,
-  }).select().single();
+  } });
   if (error) return toast('Could not move: ' + error.message);
-  await sb.from('rihct_guest_notes').delete().in('id', list.map(x => x.id));
+  for (const x of list.filter(y => isTmp(y.id))) await put({ table: 'rihct_guest_notes', op: 'delete', id: x.id });
+  const real = list.filter(y => !isTmp(y.id)).map(y => y.id);
+  if (real.length) await put({ table: 'rihct_guest_notes', op: 'delete', ids: real });
   S.blacklist = [data, ...(S.blacklist || [])]; S.guestNotes = (S.guestNotes || []).filter(x => !list.includes(x)); saveCache();
   closeModal(); ui.tab = 'blacklist'; render(); window.scrollTo(0, 0); toast(`${firstName(b.name)} is now on the blacklist.`);
 }
@@ -1125,10 +1116,9 @@ async function gnAction(el) {
     return;
   }
   if (d.gnremove) {
-    const x = S.guestNotes.find(y => y.id === +d.gnremove);
+    const x = S.guestNotes.find(y => y.id === idOf(d.gnremove));
     if (!confirm(`Remove this note about ${x.name}?`)) return;
-    if ((x.photos || []).length) await sb.storage.from('rihct-evidence').remove(x.photos);
-    const { error } = await sb.from('rihct_guest_notes').delete().eq('id', x.id);
+    const { error } = await put({ table: 'rihct_guest_notes', op: 'delete', id: x.id, removePhotos: x.photos || [] });
     if (error) return toast('Could not remove: ' + error.message);
     S.guestNotes = S.guestNotes.filter(y => y.id !== x.id); saveCache(); render(); toast('Note removed.');
   }
@@ -1236,7 +1226,7 @@ function renderMaint() {
     const cfg = jobs[x.job] || { label: x.job, items: [] };
     const names = (x.items || []).map(k => (cfg.items.find(i => i[0] === k) || [k, k])[1]);
     const mine = isOwner() || x.user_id === session?.user?.id;
-    return `<div class="chg ${mine ? 'tap' : ''}" ${mine ? `data-medit="${x.id}"` : ''}><div class="row"><b>${fmtDay(x.done_on)}</b><span class="sub">· Bach ${x.bach} · ${esc(cfg.label)}${x.by_name ? ' · ' + esc(x.by_name) : ''}</span><span class="spacer"></span>${mine ? `<span class="sub">Edit ›</span>` : ''}</div>
+    return `<div class="chg ${mine ? 'tap' : ''}" ${mine ? `data-medit="${x.id}"` : ''}><div class="row"><b>${fmtDay(x.done_on)}</b><span class="sub">· Bach ${x.bach} · ${esc(cfg.label)}${x.by_name ? ' · ' + esc(x.by_name) : ''}${x.pending ? ' · ⏳ not synced yet' : ''}</span><span class="spacer"></span>${mine ? `<span class="sub">Edit ›</span>` : ''}</div>
       ${names.length ? `<div class="w">✓ ${names.map(esc).join(' · ')}</div>` : ''}${x.note ? `<div class="w">${esc(x.note)}</div>` : ''}</div>`;
   }).join('');
   return `<div class="card"><h1>🔧 Maintenance</h1>
@@ -1279,24 +1269,34 @@ function openMaintForm(bach, job, editId) {
   document.getElementById('modal').classList.add('on');
 }
 async function saveMaint(btn) {
-  const f = document.getElementById('mform'), job = f.dataset.job, editId = +f.dataset.edit || null;
+  const f = document.getElementById('mform'), job = f.dataset.job, editId = f.dataset.edit ? idOf(f.dataset.edit) : null;
   const who = [...f.querySelectorAll('[data-mwho]:checked')].map(x => x.dataset.mwho).concat(splitNames(document.getElementById('mWhoOther').value));
   if (!who.length) return toast('Tick who did it.');
   const bach = pickedBach('mBach'); if (!bach) return toast('Pick which bach.');
   const row = { bach, job, done_on: document.getElementById('mDate').value || todayStr(),
     items: [...f.querySelectorAll('[data-mitem]:checked')].map(x => x.dataset.mitem), note: document.getElementById('mNote').value.trim() || null, by_name: joinNames([...new Set(who)]) };
   btn.disabled = true;
-  const { data, error } = editId ? await sb.from('rihct_maint').update(row).eq('id', editId).select().single() : await sb.from('rihct_maint').insert(row).select().single();
+  const { data, error } = editId ? await put({ table: 'rihct_maint', op: 'update', id: editId, row }) : await put({ table: 'rihct_maint', op: 'insert', row });
   btn.disabled = false;
-  if (error) return toast(session?.offline || !online ? "No signal. Try again when you're back in range." : 'Could not save: ' + error.message);
-  S.maint = [data, ...(S.maint || []).filter(y => y.id !== data.id)].sort((a, b) => a.done_on < b.done_on ? 1 : a.done_on > b.done_on ? -1 : b.id - a.id);
+  if (error) return toast('Could not save: ' + (error.message || error));
+  const old = editId ? (S.maint || []).find(y => y.id === editId) : null;
+  S.maint = [{ ...(old || {}), ...data }, ...(S.maint || []).filter(y => y.id !== data.id)].sort((a, b) => a.done_on < b.done_on ? 1 : a.done_on > b.done_on ? -1 : b.id - a.id);
   saveCache(); closeModal(); render();
   toast(editId ? 'Changes saved.' : `${maintJobs()[job]?.label || 'Job'} logged for Bach ${row.bach}. Next due ${fmtShort(addDays(row.done_on, maintJobs()[job]?.every || 28))}.`);
 }
 // monthly report: every service logged in the month (each one listed), fix-it jobs finished, and what's coming up
+// reports open inside the app with a Back button (a new window on an iPhone home-screen app has no way back)
+const DOC_CSS = `#docview{font:14.5px/1.45 -apple-system,system-ui,sans-serif;color:#111}#docview .doc{max-width:820px;margin:0 auto;padding:16px 18px 40px}#docview h1{font-size:22px;margin:0 0 4px}#docview h2{font-size:17px;margin:24px 0 6px}
+  #docview table{border-collapse:collapse;width:100%;margin:8px 0}#docview th,#docview td{border:1px solid #ccc;padding:7px 8px;vertical-align:top;text-align:left}#docview th{background:#f3f4f6}#docview th,#docview td{word-break:break-word;hyphens:auto}@media (max-width:600px){#docview table{font-size:12.5px;table-layout:fixed}#docview th,#docview td{padding:5px}}#docview td.lbl{width:140px;font-weight:600;background:#f5f5f5}
+  #docview img{width:100%;margin:10px 0;page-break-inside:avoid;border:1px solid #ddd}#docview .muted{color:#666}`;
+function showDoc(title, html) {
+  let v = document.getElementById('docview');
+  if (!v) { v = document.createElement('div'); v.id = 'docview'; document.body.appendChild(v); }
+  v.innerHTML = `<style>${DOC_CSS}</style><div class="docbar"><button class="btn sec" data-act="docback">‹ Back</button><span class="spacer"></span><button class="btn pri" data-act="docprint">Save as PDF / Print</button></div><div class="doc">${html}</div>`;
+  v.dataset.title = title; document.body.classList.add('docopen'); window.scrollTo(0, 0);
+}
+function closeDoc() { document.getElementById('docview')?.remove(); document.body.classList.remove('docopen'); }
 function maintReport(month) {
-  const w = window.open('', '_blank');
-  if (!w) { toast('Allow pop-ups for this app to see the report.'); return; }
   const [y, m] = month.split('-').map(Number), from = `${month}-01`, to = fromD(new Date(Date.UTC(y, m, 0)));
   const jobs = maintJobs(), inMonth = d => d >= from && d <= to;
   const svc = (S.maint || []).filter(x => inMonth(x.done_on)).sort((a, b) => a.done_on < b.done_on ? -1 : a.done_on > b.done_on ? 1 : a.bach - b.bach);
@@ -1304,14 +1304,7 @@ function maintReport(month) {
   const ms = maintDue(bookingsNow());
   const itemNames = x => (x.items || []).map(k => ((jobs[x.job] || { items: [] }).items.find(i => i[0] === k) || [k, k])[1]);
   const title = `Maintenance report – ${MONTHS_LONG[m - 1]} ${y}`;
-  w.document.open();
-  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
-    <style>body{font:14.5px/1.45 -apple-system,system-ui,sans-serif;color:#111;max-width:820px;margin:24px auto;padding:0 18px}h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:24px 0 6px}
-    table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid #ccc;padding:7px 8px;vertical-align:top;text-align:left}th{background:#f3f4f6}
-    .bar{position:sticky;top:0;background:#fff;padding:8px 0}@media print{.bar{display:none}}.muted{color:#666}
-    button{font:inherit;padding:10px 16px;border-radius:10px;border:0;background:#2f6fb0;color:#fff}</style></head><body>
-    <div class="bar"><button onclick="print()">Save as PDF / Print</button></div>
-    <h1>${esc(title)}</h1><div class="muted">RIHCT baches 78, 114 and 52, Rangitoto Island · prepared ${fmtStamp(new Date().toISOString())}</div>
+  showDoc(title, `<h1>${esc(title)}</h1><div class="muted">RIHCT baches 78, 114 and 52, Rangitoto Island · prepared ${fmtStamp(new Date().toISOString())}</div>
     <h2>Services done (${svc.length})</h2>
     ${svc.length ? `<table><tr><th>Date</th><th>Bach</th><th>Job</th><th>Done by</th><th>What was done</th><th>Notes</th></tr>
       ${svc.map(x => `<tr><td>${fmtDay(x.done_on)}</td><td>${x.bach}</td><td>${esc(jobs[x.job]?.label || x.job)}</td><td>${esc(x.by_name || '')}</td><td>${itemNames(x).map(esc).join('<br>')}</td><td>${esc(x.note || '')}</td></tr>`).join('')}</table>
@@ -1321,21 +1314,20 @@ function maintReport(month) {
     <h2>Status now</h2>
     <table><tr><th>Bach</th><th>Job</th><th>Last done</th><th>Next due</th></tr>${ms.map(x => `<tr><td>${x.bach}</td><td>${esc(x.cfg.label)}</td><td>${x.last ? fmtFull(x.last.done_on) : 'Not logged'}</td><td>${x.last ? fmtFull(x.due) + (x.over > 0 ? ` (${x.over} days overdue)` : '') : '–'}</td></tr>`).join('')}</table>
     ${fixOpen().length ? `<h2>Still to fix (${fixOpen().length})</h2><table><tr><th>Bach</th><th>Job</th><th>When</th><th>Added</th></tr>${fixOpen().map(x => `<tr><td>${x.bach}</td><td>${esc(x.what)}</td><td>${x.urgent ? 'Before next check-in' : 'When possible'}</td><td>${fmtStamp(x.at)}${x.added_by ? ' by ' + esc(x.added_by) : ''}</td></tr>`).join('')}</table>` : ''}
-    </body></html>`);
-  w.document.close();
+`);
 }
 async function maintAction(el) {
   const d = el.dataset;
   if (d.mlog) return openMaintForm(d.mlog, d.job || 'bbq');
-  if (d.medit) return openMaintForm(null, null, +d.medit);
+  if (d.medit) return openMaintForm(null, null, idOf(d.medit));
   if (d.mdel) {
-    const { error } = await sb.from('rihct_maint').delete().eq('id', +d.mdel);
+    const { error } = await put({ table: 'rihct_maint', op: 'delete', id: idOf(d.mdel) });
     if (error) return toast('Could not remove: ' + error.message);
-    S.maint = (S.maint || []).filter(x => x.id !== +d.mdel); saveCache(); render(); toast('Entry removed.');
+    S.maint = (S.maint || []).filter(x => x.id !== idOf(d.mdel)); saveCache(); render(); toast('Entry removed.');
   }
   if (d.mjobdel && isOwner()) {
     const value = { ...(S.maintCfg || {}), [d.mjobdel]: null };
-    const { error } = await sb.from('rihct_settings').upsert({ key: 'maint', value, updated_at: new Date().toISOString() });
+    const { error } = await put({ table: 'rihct_settings', op: 'upsert', row: { key: 'maint', value, updated_at: new Date().toISOString() }, dedupe: 'set:maint' });
     if (error) return toast('Could not save: ' + error.message);
     S.maintCfg = value; saveCache(); render(); toast('Job removed. Its past entries stay in the history.');
   }
@@ -1367,7 +1359,7 @@ async function saveMaintCfg() {
     const items = lines.map(l => old.find(i => i[1] === l) || [slug(l) || l, l]);
     value[k] = { label, every, items };
   }
-  const { error } = await sb.from('rihct_settings').upsert({ key: 'maint', value, updated_at: new Date().toISOString() });
+  const { error } = await put({ table: 'rihct_settings', op: 'upsert', row: { key: 'maint', value, updated_at: new Date().toISOString() }, dedupe: 'set:maint' });
   if (error) return toast('Could not save: ' + error.message);
   S.maintCfg = value; saveCache(); render(); toast('Maintenance jobs saved for both phones.');
 }
@@ -1385,7 +1377,7 @@ function fixDay(x, B) {
 }
 function fixLineHTML(x, opts = {}) {
   return `<div class="task fix ${x.done_at ? 'done' : ''}"><input type="checkbox" data-fixdone="${x.id}" ${x.done_at ? 'checked' : ''} aria-label="Done">🛠<div class="txt"><b>${esc(x.what)}</b>${x.bring ? ` <span class="bring">Bring: ${esc(x.bring)}</span>` : ''}
-    <div class="fsub">${opts.noBach ? '' : `Bach ${x.bach} · `}${x.urgent ? 'Before next check-in' : 'When possible'}${opts.due ? ` · ${opts.due}` : ''}${x.done_at ? ` · done ${fmtStamp(x.done_at)}${x.done_by ? ' by ' + esc(x.done_by) : ''}` : x.added_by ? ` · added by ${esc(x.added_by)}` : ''}</div>
+    <div class="fsub">${opts.noBach ? '' : `Bach ${x.bach} · `}${x.urgent ? 'Before next check-in' : 'When possible'}${opts.due ? ` · ${opts.due}` : ''}${x.pending || x.pendingPhotos ? ' · ⏳ not synced yet' : ''}${x.done_at ? ` · done ${fmtStamp(x.done_at)}${x.done_by ? ' by ' + esc(x.done_by) : ''}` : x.added_by ? ` · added by ${esc(x.added_by)}` : ''}</div>
     ${(x.photos || []).length ? `<div class="thumbs">${x.photos.map(p => photoUrls[p] ? `<a href="${esc(photoUrls[p])}" target="_blank" rel="noopener" data-stop><img src="${esc(photoUrls[p])}" alt="Photo"></a>` : `<span class="thumbph"></span>`).join('')}</div>` : ''}</div>${opts.bachTag ? `<span class="where">Bach ${x.bach}</span>` : ''}</div>`;
 }
 function bringList() {
@@ -1438,23 +1430,131 @@ async function saveFix(btn) {
   const row = { bach, what, urgent: document.querySelector('[name=fxWhen]:checked').value === '1',
     bring: document.getElementById('fxBring').value.trim() || null, added_by: myName() };
   const files = [...document.getElementById('fxPhotos').files];
-  btn.disabled = true;
-  const { data, error } = await sb.from('rihct_fixit').insert(row).select().single();
-  if (error) { btn.disabled = false; return toast(session?.offline || !online ? "No signal. Add it again when you're back in range." : 'Could not save: ' + error.message); }
+  btn.disabled = true; if (files.length) toast('Saving photos…');
+  const { data, error } = await put({ table: 'rihct_fixit', op: 'insert', row, prefix: 'fixit/' }, files);
+  if (error) { btn.disabled = false; return toast('Could not save: ' + (error.message || error)); }
   S.fixit = [data, ...(S.fixit || [])]; saveCache();
-  if (files.length) { toast('Uploading photos…'); try { data.photos = await uploadPhotos(data.id, files, [], 'rihct_fixit', 'fixit/'); saveCache(); } catch (e) { toast('Saved, but the photos did not upload: ' + (e.message || e)); } }
   closeModal(); render(); toast(`Added to Bach ${row.bach}'s fix-it list.`);
 }
 async function tickFix(el) {
-  const x = (S.fixit || []).find(y => y.id === +el.dataset.fixdone); if (!x) return;
+  const x = (S.fixit || []).find(y => String(y.id) === el.dataset.fixdone); if (!x) return;
   const patch = el.checked ? { done_at: new Date().toISOString(), done_by: myName(), done_user: session?.user?.id || null } : { done_at: null, done_by: null, done_user: null };
-  const { error } = await sb.from('rihct_fixit').update(patch).eq('id', x.id);
-  if (error) { el.checked = !el.checked; return toast(session?.offline || !online ? "No signal. Tick it again when you're back in range." : 'Could not save: ' + error.message); }
+  const { error } = await put({ table: 'rihct_fixit', op: 'update', id: x.id, row: patch });
+  if (error) { el.checked = !el.checked; return toast('Could not save: ' + (error.message || error)); }
   Object.assign(x, patch); saveCache(); render(); toast(el.checked ? `Done: ${x.what}` : 'Moved back to the fix-it list.');
 }
 
+/* ---------- offline outbox: every add, edit, tick and delete saves on the phone first and syncs when there's signal ---------- */
+// L.outbox: [{ k, table, op: insert|update|delete|upsert|photos, row?, id?, ids?, dedupe?, photoKeys?, removePhotos?, prefix? }]
+// New records made offline get a temporary id ('tmp-…'); L.idMap swaps it for the real id once synced.
+const isTmp = v => typeof v === 'string' && v.startsWith('tmp-');
+const idOf = v => isTmp(v) ? v : +v;
+const realId = v => (isTmp(v) && L.idMap?.[v]) || v;
+const isNetErr = e => !e || /fetch|network|load failed|timeout|offline|internet|connection/i.test(e.message || String(e));
+const outboxCount = () => (L.outbox || []).length + Object.keys(L.pendingTicks || {}).length;
+// photos waiting to upload are kept in the phone's own storage (IndexedDB)
+const idb = () => new Promise((res, rej) => { const r = indexedDB.open('rihct-outbox', 1); r.onupgradeneeded = () => r.result.createObjectStore('blobs'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+async function idbDo(mode, fn) { const db = await idb(); return new Promise((res, rej) => { const tx = db.transaction('blobs', mode); const out = fn(tx.objectStore('blobs')); tx.oncomplete = () => res(out?.result); tx.onerror = () => rej(tx.error); }); }
+const idbPut = (k, v) => idbDo('readwrite', s => s.put(v, k));
+const idbGet = k => idbDo('readonly', s => s.get(k));
+const idbDel = k => idbDo('readwrite', s => s.delete(k)).catch(() => {});
+const LISTS = { rihct_maint: 'maint', rihct_fixit: 'fixit', rihct_guest_notes: 'guestNotes', rihct_blacklist: 'blacklist' };
+
+async function uploadBlobs(id, blobs, table, prefix) {
+  const { data: cur } = await sb.from(table).select('photos').eq('id', id).maybeSingle();
+  const paths = [...(cur?.photos || [])];
+  for (const blob of blobs) {
+    const path = `${prefix}${id}/${Date.now()}-${paths.length + 1}.jpg`;
+    const { error } = await sb.storage.from('rihct-evidence').upload(path, blob, { contentType: 'image/jpeg' });
+    if (error) throw error;
+    paths.push(path);
+  }
+  const { error } = await sb.from(table).update({ photos: paths }).eq('id', id);
+  if (error) throw error;
+  return paths;
+}
+async function runOp(o, blobs) {
+  const t = sb.from(o.table);
+  if (o.op === 'insert') {
+    const r = await t.insert(o.row).select().single(); if (r.error) return r;
+    if (blobs?.length) r.data.photos = await uploadBlobs(r.data.id, blobs, o.table, o.prefix || '');
+    return r;
+  }
+  if (o.op === 'update') return await t.update(o.row).eq('id', realId(o.id)).select().single();
+  if (o.op === 'upsert') return await t.upsert(o.row);
+  if (o.op === 'delete') {
+    if (o.removePhotos?.length) await sb.storage.from('rihct-evidence').remove(o.removePhotos);
+    return o.ids ? await t.delete().in('id', o.ids.map(realId)) : await t.delete().eq('id', realId(o.id));
+  }
+  if (o.op === 'photos') return { data: { photos: await uploadBlobs(realId(o.id), blobs, o.table, o.prefix || '') }, error: null };
+}
+// local copy of a record made offline
+const tmpRow = row => ({ ...row, id: 'tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), at: new Date().toISOString(), user_id: session?.user?.id, photos: [], pending: true });
+function swapId(table, tmp, real) {
+  const list = S[LISTS[table]]; if (list) for (const x of list) if (x.id === tmp) { x.id = real; delete x.pending; }
+}
+/** Save a change. Online: sent straight away. No signal: kept on the phone and sent later. Returns { data, error, queued }. */
+async function put(o, files = []) {
+  o = { k: Date.now() + Math.random(), ...o };
+  const blobs = []; for (const f of files) blobs.push(await shrinkImage(f));
+  // a record that was made offline and hasn't synced yet: change the queued copy instead of sending an edit
+  if ((o.op === 'update' || o.op === 'delete' || o.op === 'photos') && isTmp(o.id) && !L.idMap?.[o.id]) return queueOp(o, blobs);
+  if (!(session?.offline || !online)) {
+    try {
+      const r = await withTimeout(runOp(o, blobs), 15000);
+      if (!r.error) return { data: r.data, error: null, queued: false };
+      if (!isNetErr(r.error)) return { data: null, error: r.error };
+    } catch (e) { if (!isNetErr(e)) return { data: null, error: e }; }
+    online = false; renderNav();
+  }
+  return queueOp(o, blobs);
+}
+async function queueOp(o, blobs) {
+  queuedAt = Date.now();
+  const box = L.outbox || [];
+  let data = null;
+  if (o.op === 'insert') { data = tmpRow(o.row); o.tmp = data.id; data.pendingPhotos = blobs.length; }
+  if (isTmp(o.id) && !L.idMap?.[o.id]) {
+    const ins = box.find(x => x.op === 'insert' && x.tmp === o.id);
+    if (ins && o.op === 'update') { Object.assign(ins.row, o.row); saveLocal(); return { data: { ...ins.row, id: o.id, pending: true }, error: null, queued: true }; }
+    if (ins && o.op === 'delete') { L.outbox = box.filter(x => x !== ins && x.id !== o.id); for (const k of ins.photoKeys || []) idbDel(k); saveLocal(); return { data: null, error: null, queued: true }; }
+  }
+  if (blobs.length) { o.photoKeys = []; for (const [i, b] of blobs.entries()) { const k = `${o.k}-${i}`; await idbPut(k, b); o.photoKeys.push(k); } }
+  L.outbox = o.dedupe ? [...box.filter(x => x.dedupe !== o.dedupe), o] : [...box, o];
+  saveLocal();
+  return { data: data || (o.op === 'update' ? { ...o.row, id: o.id, pending: true } : null), error: null, queued: true };
+}
+let flushing = false;
+async function flushOutbox() {
+  if (flushing || !(L.outbox || []).length) return;
+  flushing = true;
+  try {
+    while ((L.outbox || []).length) {
+      const o = L.outbox[0];
+      const blobs = []; for (const k of o.photoKeys || []) { const b = await idbGet(k).catch(() => null); if (b) blobs.push(b); }
+      let r;
+      try { r = await withTimeout(runOp(o, blobs), 20000); } catch (e) { if (isNetErr(e)) throw e; r = { error: e }; }
+      if (r.error && isNetErr(r.error)) throw r.error;
+      if (r.error) toast(`One change couldn't be saved and was dropped: ${r.error.message || r.error}`);
+      else if (o.op === 'insert') { (L.idMap ||= {})[o.tmp] = r.data.id; swapId(o.table, o.tmp, r.data.id); }
+      for (const k of o.photoKeys || []) idbDel(k);
+      L.outbox = L.outbox.slice(1); saveLocal();
+    }
+  } finally { flushing = false; }
+}
+// pending inserts made offline, so they still show after a reload from the server
+function keepPending() {
+  for (const o of L.outbox || []) if (o.op === 'insert' && LISTS[o.table]) {
+    const list = S[LISTS[o.table]] ||= [];
+    if (!list.some(x => x.id === o.tmp)) list.unshift({ ...o.row, id: o.tmp, at: new Date(o.k).toISOString(), photos: [], pending: true, pendingPhotos: (o.photoKeys || []).length });
+  }
+}
+const syncNote = r => r?.queued ? " Saved on this phone, and it'll sync when you're back in range." : '';
+
 let toastT;
-function toast(msg) { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 4500); }
+let queuedAt = 0;
+function toast(msg) {
+  if (Date.now() - queuedAt < 4000 && !/sync|signal/i.test(msg)) msg += " Saved on this phone, and it'll sync when you're back in range."; const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 4500); }
 
 /* ---------- events ---------- */
 document.addEventListener('click', async e => {
@@ -1467,7 +1567,7 @@ document.addEventListener('click', async e => {
   if (rb && isOwner()) {
     const b = bookingsNow().find(x => bkKey(x) === rb.dataset.key); if (!b) return;
     const value = { ...(S.returning || {}), [regKey(b.name)]: rb.dataset.ret };
-    const { error } = await sb.from('rihct_settings').upsert({ key: 'returning', value, updated_at: new Date().toISOString() });
+    const { error } = await put({ table: 'rihct_settings', op: 'upsert', row: { key: 'returning', value, updated_at: new Date().toISOString() }, dedupe: 'set:returning' });
     if (error) return toast('Could not save: ' + error.message);
     S.returning = value; saveCache(); ui.sheetKind = null; render(); openBooking(rb.dataset.key);
     toast(rb.dataset.ret === 'no' ? `${firstName(b.name)} will get the first-time text.` : `${firstName(b.name)} marked as been before.`);
@@ -1504,7 +1604,7 @@ document.addEventListener('click', async e => {
   else if (d.act === 'close') { ui.sheetKind = null; closeModal(); }
   else if (d.act === 'savetpl') {
     const value = Object.fromEntries([...document.querySelectorAll('[data-tpl]')].map(t => [t.dataset.tpl, t.value]));
-    const { error } = await sb.from('rihct_settings').upsert({ key: 'templates', value, updated_at: new Date().toISOString() });
+    const { error } = await put({ table: 'rihct_settings', op: 'upsert', row: { key: 'templates', value, updated_at: new Date().toISOString() }, dedupe: 'set:templates' });
     if (error) toast('Could not save: ' + error.message); else { S.templates = value; saveCache(); toast('Messages saved for both phones.'); }
   }
   else if (d.act === 'saveMyPhone') { L.myPhone = document.getElementById('myPhone').value.trim() || null; saveLocal(); render(); toast(L.myPhone ? `Emails from this phone will include ${L.myPhone}.` : 'Number removed.'); }
@@ -1516,8 +1616,10 @@ document.addEventListener('click', async e => {
   }
   else if (d.act === 'blsave') saveBl(el);
   else if (d.act === 'msave') saveMaint(el);
+  else if (d.act === 'docback') closeDoc();
+  else if (d.act === 'docprint') { const t = document.title; document.title = document.getElementById('docview')?.dataset.title || t; window.print(); setTimeout(() => { document.title = t; }, 1000); }
   else if (d.act === 'mreport') maintReport(document.getElementById('repMonth').value);
-  else if (d.act === 'mremove') { const id = +document.getElementById('mform').dataset.edit; if (id && confirm('Remove this entry?')) { closeModal(); await maintAction({ dataset: { mdel: id } }); } }
+  else if (d.act === 'mremove') { const id = idOf(document.getElementById('mform').dataset.edit); if (id && confirm('Remove this entry?')) { closeModal(); await maintAction({ dataset: { mdel: id } }); } }
   else if (d.act === 'fxsave') saveFix(el);
   else if (d.act === 'mcfgsave') saveMaintCfg();
   else if (d.act === 'tidesload') loadTidesNow(el);
@@ -1528,7 +1630,7 @@ document.addEventListener('click', async e => {
   else if (d.act === 'saveseason') {
     const value = { from: +document.getElementById('seaFrom').value, to: +document.getElementById('seaTo').value,
       summer: document.getElementById('seaSummer').value.trim(), winter: document.getElementById('seaWinter').value.trim() };
-    const { error } = await sb.from('rihct_settings').upsert({ key: 'season', value, updated_at: new Date().toISOString() });
+    const { error } = await put({ table: 'rihct_settings', op: 'upsert', row: { key: 'season', value, updated_at: new Date().toISOString() }, dedupe: 'set:season' });
     if (error) toast('Could not save: ' + error.message); else { S.season = value; saveCache(); render(); toast('Season notes saved for both phones.'); }
   }
   else if (d.act === 'saveregs') {
@@ -1582,19 +1684,23 @@ document.addEventListener('change', async e => {
     return;
   }
   if (e.target.dataset?.gnphotos) {
-    const id = +e.target.dataset.gnphotos, x = S.guestNotes.find(y => y.id === id), files = [...e.target.files];
+    const id = idOf(e.target.dataset.gnphotos), x = S.guestNotes.find(y => y.id === id), files = [...e.target.files];
     if (!files.length) return;
     toast('Uploading photos…');
-    try { x.photos = await uploadPhotos(id, files, x.photos || [], 'rihct_guest_notes', 'notes/'); saveCache(); render(); toast('Photos added.'); }
-    catch (err) { toast('Could not upload: ' + (err.message || err)); }
+    const r = await put({ table: 'rihct_guest_notes', op: 'photos', id, prefix: 'notes/' }, files);
+    if (r.error) return toast('Could not upload: ' + (r.error.message || r.error));
+    if (r.data?.photos) x.photos = r.data.photos; else x.pendingPhotos = (x.pendingPhotos || 0) + files.length;
+    saveCache(); render(); toast('Photos added.');
     return;
   }
   if (e.target.dataset?.blphotos) {
-    const id = +e.target.dataset.blphotos, x = S.blacklist.find(y => y.id === id), files = [...e.target.files];
+    const id = idOf(e.target.dataset.blphotos), x = S.blacklist.find(y => y.id === id), files = [...e.target.files];
     if (!files.length) return;
     toast('Uploading photos…');
-    try { x.photos = await uploadPhotos(id, files, x.photos || []); saveCache(); render(); toast('Photos added.'); }
-    catch (err) { toast('Could not upload: ' + (err.message || err)); }
+    const r = await put({ table: 'rihct_blacklist', op: 'photos', id, prefix: '' }, files);
+    if (r.error) return toast('Could not upload: ' + (r.error.message || r.error));
+    if (r.data?.photos) x.photos = r.data.photos; else x.pendingPhotos = (x.pendingPhotos || 0) + files.length;
+    saveCache(); render(); toast('Photos added.');
     return;
   }
   if (e.target.dataset?.fixdone) return tickFix(e.target);
@@ -1615,7 +1721,7 @@ document.getElementById('file').addEventListener('change', e => { const f = [...
 document.addEventListener('dragover', e => { e.preventDefault(); document.getElementById('drop')?.classList.add('over'); });
 document.addEventListener('dragleave', () => document.getElementById('drop')?.classList.remove('over'));
 document.addEventListener('drop', e => { e.preventDefault(); document.getElementById('drop')?.classList.remove('over'); const f = [...(e.dataTransfer?.files || [])]; if (f.length) importFiles(f); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); closeDoc(); } });
 let lastW = window.innerWidth;
 window.addEventListener('resize', () => { if ((lastW >= 820) !== (window.innerWidth >= 820) && !ui.calMode && ui.tab === 'calendar') render(); lastW = window.innerWidth; });
 let sx = null, sy = null;

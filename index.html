@@ -310,6 +310,10 @@ footer{text-align:center;color:var(--muted);font-size:13px;padding:10px 0 30px}
 .chip input:checked+span::before{content:'✓ '}
 .opt.tick input:checked+span b::before{content:'✓ ';color:var(--navy)}
 .chg.tap{cursor:pointer}
+#docview{position:fixed;inset:0;z-index:200;background:#fff;overflow:auto;-webkit-overflow-scrolling:touch}
+#docview .docbar{position:sticky;top:0;display:flex;gap:10px;align-items:center;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;background:#fff;border-bottom:1px solid var(--line);z-index:1}
+body.docopen{overflow:hidden}
+@media print{body.docopen>*:not(#docview){display:none!important}body.docopen{overflow:visible}#docview{position:static;overflow:visible}#docview .docbar{display:none}}
 </style>
 </head>
 <body>
