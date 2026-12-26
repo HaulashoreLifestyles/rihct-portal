@@ -78,6 +78,8 @@ async function loadAll() {
   S.regulars = regs ? regs.value : {};
   const rets = settings.data.find(x => x.key === 'returning');
   S.returning = rets ? rets.value : {};
+  const pr = settings.data.find(x => x.key === 'prices');
+  S.prices = pr ? pr.value : null;
   const sea = settings.data.find(x => x.key === 'season');
   S.season = sea ? sea.value : null;
   const mc = settings.data.find(x => x.key === 'maint');
@@ -777,6 +779,7 @@ function renderSettings() {
   </div>
   <div class="card"><h2>Phone alerts</h2><div id="alertBox" class="sub">${alertStatusHTML()}</div></div>
   ${tideSettingsHTML()}
+  ${pricesSettingsHTML()}
   ${maintSettingsHTML()}
   <div class="card"><div class="row"><h2>Guest notes</h2><span class="spacer"></span><button class="btn sec" data-tab="guestnotes">Open (${(S.guestNotes || []).length})</button></div>
     <p class="sub">Reminders for guests who slipped up last time, like leaving rubbish. Not as serious as the blacklist.</p></div>
@@ -1644,8 +1647,9 @@ function renderCancels() {
     </div>
     <p class="sub">Typically booked ${st.ahead != null ? `<b>${Math.round(st.ahead / 30.4)} months</b> ahead` : '–'}. ${st.mv.length} more bookings changed dates instead (not counted above).</p></div>
   <div class="card"><h2>Refund rules</h2><p class="sub">How many cancellations fell inside each no-refund period. "Unclear" means the old exports were too far apart to tell.</p>${cxRuleHTML(st)}</div>
+  ${cxMoneyHTML(st.cx)}
   <div class="card"><h2>Notice given</h2>${cxBarsHTML(st.bands)}</div>
-  ${ui.cxSrc === 'old' ? '' : `<div class="card"><div class="row"><h2>Report for the trust</h2></div>
+  ${`<div class="card"><div class="row"><h2>${ui.cxSrc === 'old' ? 'Guide report (before the app)' : 'Report for the trust'}</h2></div>
     <label class="chk"><input type="checkbox" id="cxHide" ${ui.cxHide ? 'checked' : ''}> Leave guest names out</label>
     <div class="btns"><button class="btn pri" data-act="cxreport">Open report</button></div></div>`}
   <div class="card"><h2>All cancellations (${rows.length})</h2>
@@ -1653,14 +1657,16 @@ function renderCancels() {
       <div class="row" style="gap:8px"><span class="pbach ${BACH_CLASS[c.bach]}">Bach ${c.bach}</span><b>${esc(c.name)}</b>${c.kind === 'moved' ? '<span class="cxtag mv">Dates changed</span>' : in14 === 'yes' ? '<span class="cxtag in">Inside 14 days</span>' : ''}</div>
       <div class="sub">Stay ${fmtShort(c.start_date)} → ${fmtShort(c.end_date)} ${c.start_date.slice(0, 4)} · ${c.nights} night${c.nights > 1 ? 's' : ''}${c.guests ? ` · ${c.guests} guests` : ''}</div>
       <div class="sub">Booked ${c.booked_on ? fmtFull(c.booked_on) : 'unknown'} · ${c.kind === 'moved' ? `moved to ${fmtShort(c.moved_to)}` : 'cancelled'} ${c.cancelled_from && c.cancelled_from !== c.cancelled_on && diffDays(c.cancelled_from, c.cancelled_on) > 1 ? `between ${fmtShort(c.cancelled_from)} and ${fmtShort(c.cancelled_on)}` : fmtFull(c.cancelled_on)} · <b>${noticeText(c)}</b> notice</div>
-      ${c.kind === 'cancelled' ? `<div class="sub">${rl.length ? `✓ Rebooked by ${esc(rl.join(', '))}` : 'Not rebooked'}</div>` : ''}</div>`; }).join('') : '<p class="sub">None in this period.</p>'}</div>`;
+      ${c.kind === 'cancelled' ? `<div class="sub">${rl.length ? `✓ Rebooked by ${esc(rl.join(', '))} (${Math.min(c.nights, reletNightsOf(c))} of ${c.nights} night${c.nights > 1 ? 's' : ''})` : 'Not rebooked'}${havePrices() ? (m => ` · worth ${money(m.value)}, loss ${money(m.loss.now)}`)(cxMoney(c)) : ''}</div>` : ''}</div>`; }).join('') : '<p class="sub">None in this period.</p>'}</div>`;
 }
 function cxReport() {
   const list = cxFilter(S.cancels || []), st = cxStats(list), hide = document.getElementById('cxHide')?.checked;
   ui.cxHide = hide;
   const period = cxPeriods().find(p => p[0] === (ui.cxPeriod || 'all'))[1], bach = ui.cxBach && ui.cxBach !== 'all' ? `Bach ${ui.cxBach}` : 'Baches 78, 114 and 52';
   const rows = [...st.cx].sort((a, b) => a.start_date < b.start_date ? -1 : 1);
-  showDoc('Cancellations report', `<h1>Cancellations report</h1><div class="muted">${esc(bach)}, Rangitoto Island · ${esc(period)} (by stay date) · prepared ${fmtStamp(new Date().toISOString())}</div>
+  const old = ui.cxSrc === 'old', t = havePrices() ? cxMoneyTotals(st.cx) : null;
+  showDoc(old ? 'Cancellations guide' : 'Cancellations report', `<h1>${old ? 'Cancellations before the app – guide only' : 'Cancellations report'}</h1>
+    ${old ? '<p><b>Guide only.</b> Worked out by comparing Holiday Houses CSV exports taken days or weeks apart (Dec 2025 to Dec 2026). Cancellation dates are ranges, some cancellations may have been missed, and money figures use the middle of each range.</p>' : ''}<div class="muted">${esc(bach)}, Rangitoto Island · ${esc(period)} (by stay date) · prepared ${fmtStamp(new Date().toISOString())}</div>
     <h2>Summary</h2><table>
       <tr><td class="lbl">Cancellations</td><td>${st.cx.length} (${st.nights} nights). ${BACHES.map(b => `Bach ${b}: ${st.cx.filter(c => c.bach === b).length}`).join(', ')}</td></tr>
       <tr><td class="lbl">Rebooked</td><td>${st.relet.length} of ${st.cx.length} had their dates rebooked by someone else, fully or partly</td></tr>
@@ -1672,10 +1678,94 @@ function cxReport() {
       <tr><td>Current: no refund within 14 days</td><td>${st.r14.yes}</td><td>${st.r14.no}</td><td>${st.r14.unclear}</td></tr>
       <tr><td>1 month (preferred, and the old rule)</td><td>${st.r30.yes}</td><td>${st.r30.no}</td><td>${st.r30.unclear}</td></tr>
       <tr><td>Old rule: 50% refund 1–2 months out</td><td>${st.half.yes}</td><td>–</td><td>–</td></tr></table>
-    <p class="muted">Recorded by the app's daily check since 16 Dec 2026, so cancellation dates are exact.</p>
+    <p class="muted">${old ? '"Unclear": the exports were too far apart to tell which side of the line it fell.' : "Recorded by the app's daily check since 16 Dec 2026, so cancellation dates are exact."}</p>
+    ${t ? `<h2>Money</h2><table>
+      <tr><td class="lbl">Bookings cancelled</td><td>${money(t.value)} in rent (${st.nights} nights)</td></tr>
+      <tr><td class="lbl">Won back</td><td>${money(t.won)} from nights rebooked by other guests</td></tr>
+      <tr><td class="lbl">Booking fees kept</td><td>${money(t.fees)} ($${pricesCfg().fee} each)</td></tr></table>
+      <table><tr><th>If the rule was…</th><th>Rent kept</th><th>Real loss</th></tr>
+      <tr><td>14 days (current)</td><td>${money(t.kept.now)}</td><td>${money(t.loss.now)}</td></tr>
+      <tr><td>1 month (preferred)</td><td>${money(t.kept.month)}</td><td>${money(t.loss.month)}</td></tr>
+      <tr><td>Old rule: 1 month, 50% at 1–2 months</td><td>${money(t.kept.old)}</td><td>${money(t.loss.old)}</td></tr></table>
+      <p class="muted">Real loss = rent the cancelled stays were worth, less rent kept under the rule, less rent won back by rebooking. Prices: summer (${MONTH_NAMES[pricesCfg().from - 1]} to ${MONTH_NAMES[pricesCfg().to - 1]}) and winter nightly rates per bach.</p>` : ''}
     <h2>Notice given</h2><table><tr><th>Notice</th><th>Cancellations</th></tr>${st.bands.map(([n, v]) => `<tr><td>${n}</td><td>${v}</td></tr>`).join('')}</table>
-    <h2>All cancellations</h2><table><tr>${hide ? '' : '<th>Guest</th>'}<th>Bach</th><th>Stay</th><th>Nights</th><th>Booked</th><th>Cancelled</th><th>Notice</th><th>Rebooked</th></tr>
-      ${rows.map(c => `<tr>${hide ? '' : `<td>${esc(c.name)}</td>`}<td>${c.bach}</td><td>${fmtFull(c.start_date)}</td><td>${c.nights}</td><td>${c.booked_on ? fmtFull(c.booked_on) : '–'}</td><td>${c.cancelled_from && diffDays(c.cancelled_from, c.cancelled_on) > 1 ? `${fmtShort(c.cancelled_from)} – ${fmtShort(c.cancelled_on)}` : fmtFull(c.cancelled_on)}</td><td>${noticeText(c)}</td><td>${reletOf(c).length ? (hide ? 'Yes' : esc(reletOf(c).join(', '))) : 'No'}</td></tr>`).join('')}</table>`);
+    <h2>All cancellations</h2><table><tr>${hide ? '' : '<th>Guest</th>'}<th>Bach</th><th>Stay</th><th>Nights</th><th>Booked</th><th>Cancelled</th><th>Notice</th><th>Rebooked</th>${t ? '<th>Worth</th><th>Loss</th>' : ''}</tr>
+      ${rows.map(c => `<tr>${hide ? '' : `<td>${esc(c.name)}</td>`}<td>${c.bach}</td><td>${fmtFull(c.start_date)}</td><td>${c.nights}</td><td>${c.booked_on ? fmtFull(c.booked_on) : '–'}</td><td>${c.cancelled_from && diffDays(c.cancelled_from, c.cancelled_on) > 1 ? `${fmtShort(c.cancelled_from)} – ${fmtShort(c.cancelled_on)}` : fmtFull(c.cancelled_on)}</td><td>${noticeText(c)}</td><td>${reletOf(c).length ? (hide ? 'Yes' : esc(reletOf(c).join(', '))) + ` (${Math.min(c.nights, reletNightsOf(c))}/${c.nights})` : 'No'}</td>${t ? (m => `<td>${money(m.value)}</td><td>${money(m.loss.now)}</td>`)(cxMoney(c)) : ''}</tr>`).join('')}</table>`);
+}
+
+/* ---------- cancellation money: what a cancelled stay was worth, what was kept, what was won back ---------- */
+const DEFAULT_PRICES = { from: 11, to: 3, fee: 50 }; // summer 1 Nov to end of March; $50 booking fee always kept
+const pricesCfg = () => ({ ...DEFAULT_PRICES, ...(S.prices || {}) });
+const havePrices = () => BACHES.some(b => +pricesCfg()[b]?.summer || +pricesCfg()[b]?.winter);
+const isSummerM = (m, P) => P.from <= P.to ? m >= P.from && m <= P.to : m >= P.from || m <= P.to;
+const priceOn = (bach, date) => { const P = pricesCfg(), p = P[bach] || {}; return +(isSummerM(+date.slice(5, 7), P) ? p.summer : p.winter) || 0; };
+const stayValue = (bach, from, nights) => [...Array(nights)].reduce((s, _, i) => s + priceOn(bach, addDays(from, i)), 0);
+const money = n => (n < 0 ? '−' : '') + '$' + Math.abs(Math.round(n)).toLocaleString('en-NZ');
+// nights of a cancelled stay that someone else rebooked
+function reletNightsOf(c) {
+  if (c.source === 'history') return c.relet_nights || 0;
+  const nights = new Set();
+  for (const b of bookingsNow()) {
+    if (b.bach !== c.bach || b.blocked || !b.name || normName(b.name) === normName(c.name)) continue;
+    if (b.enquiry && c.cancelled_from && cxEnq(b.enquiry) < c.cancelled_from) continue;
+    for (let i = 0; i < b.nights; i++) { const d = addDays(b.start, i); if (d >= c.start_date && d < c.end_date) nights.add(d); }
+  }
+  return nights.size;
+}
+// rent kept under a rule, using the notice midpoint when old exports only give a range
+function keptUnder(c, rule, value) {
+  const n = noticeOf(c), d = (n.lo + n.hi) / 2;
+  if (rule === 'now') return d < POLICY.now ? value : 0;
+  if (rule === 'month') return d < POLICY.ideal ? value : 0;
+  if (rule === 'old') return d < POLICY.ideal ? value : d < POLICY.half ? value / 2 : 0;
+  return 0;
+}
+function cxMoney(c) {
+  const value = stayValue(c.bach, c.start_date, c.nights), rn = Math.min(c.nights, reletNightsOf(c));
+  const won = c.nights ? value * rn / c.nights : 0;
+  const kept = { now: keptUnder(c, 'now', value), month: keptUnder(c, 'month', value), old: keptUnder(c, 'old', value) };
+  // loss = rent the stay was worth, less rent kept, less rent won back from rebooking (can't go below zero for a stay)
+  const loss = r => Math.max(0, value - kept[r] - won);
+  return { value, won, rn, kept, loss: { now: loss('now'), month: loss('month'), old: loss('old') }, estimate: noticeOf(c).hi - noticeOf(c).lo > 1 };
+}
+function cxMoneyTotals(cx) {
+  const t = { value: 0, won: 0, fees: cx.length * pricesCfg().fee, kept: { now: 0, month: 0, old: 0 }, loss: { now: 0, month: 0, old: 0 }, est: 0 };
+  for (const c of cx) { const m = cxMoney(c); t.value += m.value; t.won += m.won; for (const r of ['now', 'month', 'old']) { t.kept[r] += m.kept[r]; t.loss[r] += m.loss[r]; } if (m.estimate) t.est++; }
+  return t;
+}
+function cxMoneyHTML(cx) {
+  if (!havePrices()) return `<div class="card"><h2>💲 Money</h2><p class="sub">Add the nightly prices in Settings › Prices to see what cancellations cost.</p><button class="btn sec" data-tab="settings">Add prices</button></div>`;
+  const t = cxMoneyTotals(cx);
+  return `<div class="card"><h2>💲 Money</h2>
+    <div class="tiles">
+      <div class="tile"><div class="tv">${money(t.value)}</div><div class="tl">bookings cancelled</div></div>
+      <div class="tile"><div class="tv">${money(t.won)}</div><div class="tl">won back by rebooking</div></div>
+      <div class="tile"><div class="tv">${money(t.kept.now)}</div><div class="tl">kept (inside 14 days)</div></div>
+      <div class="tile"><div class="tv" style="color:var(--dbl-ink)">${money(t.loss.now)}</div><div class="tl">real loss</div></div>
+    </div>
+    <p class="sub">Plus ${money(t.fees)} in $${pricesCfg().fee} booking fees kept. Real loss = booking value − rent kept − rent won back from rebooking.</p>
+    <table class="cxrules"><tr><th>If the rule was…</th><th>Rent kept</th><th>Real loss</th></tr>
+      <tr><td><b>14 days</b><div class="sub">current</div></td><td>${money(t.kept.now)}</td><td>${money(t.loss.now)}</td></tr>
+      <tr><td><b>1 month</b><div class="sub">what you'd like</div></td><td>${money(t.kept.month)}</td><td>${money(t.loss.month)}</td></tr>
+      <tr><td><b>Old rule</b><div class="sub">1 month, plus 50% at 1–2 months</div></td><td>${money(t.kept.old)}</td><td>${money(t.loss.old)}</td></tr></table>
+    ${t.est ? `<p class="sub">${t.est} cancellation${t.est > 1 ? 's' : ''} only have a range of dates, so the middle of the range is used. Treat these as estimates.</p>` : ''}</div>`;
+}
+function pricesSettingsHTML() {
+  const P = pricesCfg();
+  return `<div class="card"><h2>💲 Prices</h2><p class="sub">Nightly prices, used to work out what cancellations cost. Not shown to guests.</p>
+    <div class="coveradd"><label>Summer starts<select id="prFrom">${MONTH_NAMES.map((m, i) => `<option value="${i + 1}" ${P.from === i + 1 ? 'selected' : ''}>1 ${m}</option>`).join('')}</select></label>
+      <label>Summer ends<select id="prTo">${MONTH_NAMES.map((m, i) => `<option value="${i + 1}" ${P.to === i + 1 ? 'selected' : ''}>end of ${m}</option>`).join('')}</select></label></div>
+    <table class="cxrules"><tr><th>Per night</th><th>☀️ Summer</th><th>❄️ Winter</th></tr>
+      ${BACHES.map(b => `<tr><td><b>Bach ${b}</b></td><td><input type="number" min="0" inputmode="decimal" class="fin" data-pr="${b}|summer" value="${P[b]?.summer ?? ''}" placeholder="$"></td><td><input type="number" min="0" inputmode="decimal" class="fin" data-pr="${b}|winter" value="${P[b]?.winter ?? ''}" placeholder="$"></td></tr>`).join('')}</table>
+    <div class="coveradd"><label>Booking fee (always kept)<input type="number" min="0" id="prFee" value="${P.fee}"></label></div>
+    <div class="btns"><button class="btn pri" data-act="saveprices">Save prices</button></div></div>`;
+}
+async function savePrices() {
+  const value = { from: +document.getElementById('prFrom').value, to: +document.getElementById('prTo').value, fee: +document.getElementById('prFee').value || 0 };
+  for (const el of document.querySelectorAll('[data-pr]')) { const [b, k] = el.dataset.pr.split('|'); (value[b] ||= {})[k] = el.value === '' ? null : +el.value; }
+  const { error } = await put({ table: 'rihct_settings', op: 'upsert', row: { key: 'prices', value, updated_at: new Date().toISOString() }, dedupe: 'set:prices' });
+  if (error) return toast('Could not save: ' + (error.message || error));
+  S.prices = value; saveCache(); render(); toast('Prices saved.');
 }
 
 let toastT;
@@ -1750,6 +1840,7 @@ document.addEventListener('click', async e => {
   else if (d.act === 'docback') closeDoc();
   else if (d.act === 'docprint') { const t = document.title; document.title = document.getElementById('docview')?.dataset.title || t; window.print(); setTimeout(() => { document.title = t; }, 1000); }
   else if (d.act === 'cxreport') cxReport();
+  else if (d.act === 'saveprices') savePrices();
   else if (d.act === 'mreport') maintReport(document.getElementById('repMonth').value);
   else if (d.act === 'mremove') { const id = idOf(document.getElementById('mform').dataset.edit); if (id && confirm('Remove this entry?')) { closeModal(); await maintAction({ dataset: { mdel: id } }); } }
   else if (d.act === 'fxsave') saveFix(el);
