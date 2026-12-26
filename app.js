@@ -1683,11 +1683,11 @@ function cxReport() {
       <tr><td class="lbl">Bookings cancelled</td><td>${money(t.value)} in rent (${st.nights} nights)</td></tr>
       <tr><td class="lbl">Won back</td><td>${money(t.won)} from nights rebooked by other guests</td></tr>
       <tr><td class="lbl">Booking fees kept</td><td>${money(t.fees)} ($${pricesCfg().fee} each)</td></tr></table>
-      <table><tr><th>If the rule was…</th><th>Rent kept</th><th>Real loss</th></tr>
+      <table><tr><th>If the rule was…</th><th>Rent kept</th><th>Net loss</th></tr>
       <tr><td>14 days (current)</td><td>${money(t.kept.now)}</td><td>${money(t.loss.now)}</td></tr>
       <tr><td>1 month (preferred)</td><td>${money(t.kept.month)}</td><td>${money(t.loss.month)}</td></tr>
       <tr><td>Old rule: 1 month, 50% at 1–2 months</td><td>${money(t.kept.old)}</td><td>${money(t.loss.old)}</td></tr></table>
-      <p class="muted">Real loss = rent the cancelled stays were worth, less rent kept under the rule, less rent won back by rebooking. Prices: summer (${MONTH_NAMES[pricesCfg().from - 1]} to ${MONTH_NAMES[pricesCfg().to - 1]}) and winter nightly rates per bach.</p>` : ''}
+      <p class="muted">Net loss = rent the cancelled stays were worth, less rent kept under the rule, less rent won back by rebooking. A minus figure means the baches came out ahead: rent was kept and the nights were rebooked too. Prices: summer (${MONTH_NAMES[pricesCfg().from - 1]} to ${MONTH_NAMES[pricesCfg().to - 1]}) and winter nightly rates per bach.</p>` : ''}
     <h2>Notice given</h2><table><tr><th>Notice</th><th>Cancellations</th></tr>${st.bands.map(([n, v]) => `<tr><td>${n}</td><td>${v}</td></tr>`).join('')}</table>
     <h2>All cancellations</h2><table><tr>${hide ? '' : '<th>Guest</th>'}<th>Bach</th><th>Stay</th><th>Nights</th><th>Booked</th><th>Cancelled</th><th>Notice</th><th>Rebooked</th>${t ? '<th>Worth</th><th>Loss</th>' : ''}</tr>
       ${rows.map(c => `<tr>${hide ? '' : `<td>${esc(c.name)}</td>`}<td>${c.bach}</td><td>${fmtFull(c.start_date)}</td><td>${c.nights}</td><td>${c.booked_on ? fmtFull(c.booked_on) : '–'}</td><td>${c.cancelled_from && diffDays(c.cancelled_from, c.cancelled_on) > 1 ? `${fmtShort(c.cancelled_from)} – ${fmtShort(c.cancelled_on)}` : fmtFull(c.cancelled_on)}</td><td>${noticeText(c)}</td><td>${reletOf(c).length ? (hide ? 'Yes' : esc(reletOf(c).join(', '))) + ` (${Math.min(c.nights, reletNightsOf(c))}/${c.nights})` : 'No'}</td>${t ? (m => `<td>${money(m.value)}</td><td>${money(m.loss.now)}</td>`)(cxMoney(c)) : ''}</tr>`).join('')}</table>`);
@@ -1724,8 +1724,9 @@ function cxMoney(c) {
   const value = stayValue(c.bach, c.start_date, c.nights), rn = Math.min(c.nights, reletNightsOf(c));
   const won = c.nights ? value * rn / c.nights : 0;
   const kept = { now: keptUnder(c, 'now', value), month: keptUnder(c, 'month', value), old: keptUnder(c, 'old', value) };
-  // loss = rent the stay was worth, less rent kept, less rent won back from rebooking (can't go below zero for a stay)
-  const loss = r => Math.max(0, value - kept[r] - won);
+  // net loss = rent the stay was worth, less rent kept, less rent won back from rebooking.
+  // Below zero means the bach came out ahead (rent kept and the nights rebooked as well).
+  const loss = r => value - kept[r] - won;
   return { value, won, rn, kept, loss: { now: loss('now'), month: loss('month'), old: loss('old') }, estimate: noticeOf(c).hi - noticeOf(c).lo > 1 };
 }
 function cxMoneyTotals(cx) {
@@ -1741,10 +1742,10 @@ function cxMoneyHTML(cx) {
       <div class="tile"><div class="tv">${money(t.value)}</div><div class="tl">bookings cancelled</div></div>
       <div class="tile"><div class="tv">${money(t.won)}</div><div class="tl">won back by rebooking</div></div>
       <div class="tile"><div class="tv">${money(t.kept.now)}</div><div class="tl">kept (inside 14 days)</div></div>
-      <div class="tile"><div class="tv" style="color:var(--dbl-ink)">${money(t.loss.now)}</div><div class="tl">real loss</div></div>
+      <div class="tile"><div class="tv" style="color:var(--dbl-ink)">${money(t.loss.now)}</div><div class="tl">net loss (14-day rule)</div></div>
     </div>
-    <p class="sub">Plus ${money(t.fees)} in $${pricesCfg().fee} booking fees kept. Real loss = booking value − rent kept − rent won back from rebooking.</p>
-    <table class="cxrules"><tr><th>If the rule was…</th><th>Rent kept</th><th>Real loss</th></tr>
+    <p class="sub">Plus ${money(t.fees)} in $${pricesCfg().fee} booking fees kept. Net loss = booking value − rent kept − rent won back from rebooking. A minus figure means the bach came out ahead.</p>
+    <table class="cxrules"><tr><th>If the rule was…</th><th>Rent kept</th><th>Net loss</th></tr>
       <tr><td><b>14 days</b><div class="sub">current</div></td><td>${money(t.kept.now)}</td><td>${money(t.loss.now)}</td></tr>
       <tr><td><b>1 month</b><div class="sub">what you'd like</div></td><td>${money(t.kept.month)}</td><td>${money(t.loss.month)}</td></tr>
       <tr><td><b>Old rule</b><div class="sub">1 month, plus 50% at 1–2 months</div></td><td>${money(t.kept.old)}</td><td>${money(t.loss.old)}</td></tr></table>
