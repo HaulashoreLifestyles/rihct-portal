@@ -385,6 +385,17 @@ function guestStatus(b) {
   if (!past.length) return { kind: 'checkin' };
   return { kind: past.some(x => here.includes(x.bach)) ? 'same' : 'other', n: past.length, where };
 }
+// the earlier bookings behind "been before", so it can be checked before sending
+function pastStaysHTML(b, st) {
+  const past = pastStays(b).sort((x, y) => x.start < y.start ? 1 : -1);
+  if (!past.length && !st.manual) return '';
+  const n = regKey(b.name), e = (b.email || '').trim().toLowerCase(), ph = digits(b.phone);
+  const why = x => [n && regKey(x.name) === n ? 'name' : '', e && (x.email || '').trim().toLowerCase() === e ? 'email' : '', ph.length >= 7 && digits(x.phone) === ph ? 'phone' : ''].filter(Boolean).join(', ');
+  return `<div class="pastbox"><div class="pbh">↩︎ Earlier stays${past.length ? ` (${past.length})` : ''}</div>
+    ${past.length ? past.map(x => `<div class="pst" data-open="${esc(bkKey(x))}"><span class="pbach ${BACH_CLASS[x.bach]}">Bach ${x.bach}</span><div><b>${fmtFull(x.start)} → ${fmtFull(x.end)}</b> · ${x.nights} night${x.nights > 1 ? 's' : ''}${guestsOf(x) != null ? ` · ${guestsOf(x)} guests` : ''}
+      <div class="sub">${esc(x.name)}${regKey(x.name) !== n ? '' : ''} · matched by ${why(x)}</div></div><span class="sub">›</span></div>`).join('')
+      : '<p class="sub" style="margin:4px 0 0">Marked as been before by hand. There\'s no earlier booking for them in the app, which only has bookings from the CSVs and calendars loaded so far.</p>'}</div>`;
+}
 const retBadge = (st, long) => st.kind === 'same' || st.kind === 'other'
   ? ` <span class="retb" title="${KINDS[st.kind]}">↩︎${long ? ` Been before${st.where?.length ? ` (${st.where.join(', ')})` : ''}${st.n > 1 ? `, ${st.n}×` : ''}` : st.where?.length ? ` ${st.where.join(', ')}` : ''}</span>` : '';
 // "on my own" wording, worked out from the normal message unless a solo version has been written
@@ -789,6 +800,7 @@ function openBooking(key) {
         ${kv('date', 'Enquiry Date', esc(b.enquiry))}
         ${kv('info', 'House ID', esc(b.houseId))}
       </div>
+      ${pastStaysHTML(b, st)}
       ${b.phone || b.email ? `<h3 class="ph">Message</h3><div class="seg wrap">${Object.entries(KINDS).map(([k, l]) => `<button data-kind="${k}" data-key="${esc(key)}" class="${k === kind ? 'on' : ''}">${l}${k === st.kind ? ' ✓' : ''}</button>`).join('')}</div>
         <label class="chk"><input type="checkbox" data-season="${esc(key)}" ${ui.noSeason?.has(bkKey(b)) ? '' : 'checked'}> Include ${seasonOf(b.start)} note</label>
         <div class="smsprev">${esc(b.phone ? smsText(b, kind) : emailText(b, kind))}</div>
