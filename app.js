@@ -1687,19 +1687,19 @@ function cxReport() {
       <tr><td>14 days (current)</td><td>${money(t.kept.now)}</td><td>${money(t.loss.now)}</td></tr>
       <tr><td>1 month (preferred)</td><td>${money(t.kept.month)}</td><td>${money(t.loss.month)}</td></tr>
       <tr><td>Old rule: 1 month, 50% at 1–2 months</td><td>${money(t.kept.old)}</td><td>${money(t.loss.old)}</td></tr></table>
-      <p class="muted">Net loss = rent the cancelled stays were worth, less rent kept under the rule, less rent won back by rebooking. A minus figure means the baches came out ahead: rent was kept and the nights were rebooked too. Prices: summer (${MONTH_NAMES[pricesCfg().from - 1]} to ${MONTH_NAMES[pricesCfg().to - 1]}) and winter nightly rates per bach.</p>` : ''}
+      <p class="muted">Net loss = rent the cancelled stays were worth, less rent kept under the rule, less rent won back by rebooking. A minus figure means the baches came out ahead: rent was kept and the nights were rebooked too. Prices: summer (${MONTH_NAMES[pricesCfg().from - 1]} to ${MONTH_NAMES[pricesCfg().to - 1]}) and winter nightly rates per bach for ${pricesCfg().base} guests, plus $${pricesCfg().extra} per extra guest per night. Where the guest count isn't known, only the base rate is used.</p>` : ''}
     <h2>Notice given</h2><table><tr><th>Notice</th><th>Cancellations</th></tr>${st.bands.map(([n, v]) => `<tr><td>${n}</td><td>${v}</td></tr>`).join('')}</table>
     <h2>All cancellations</h2><table><tr>${hide ? '' : '<th>Guest</th>'}<th>Bach</th><th>Stay</th><th>Nights</th><th>Booked</th><th>Cancelled</th><th>Notice</th><th>Rebooked</th>${t ? '<th>Worth</th><th>Loss</th>' : ''}</tr>
       ${rows.map(c => `<tr>${hide ? '' : `<td>${esc(c.name)}</td>`}<td>${c.bach}</td><td>${fmtFull(c.start_date)}</td><td>${c.nights}</td><td>${c.booked_on ? fmtFull(c.booked_on) : '–'}</td><td>${c.cancelled_from && diffDays(c.cancelled_from, c.cancelled_on) > 1 ? `${fmtShort(c.cancelled_from)} – ${fmtShort(c.cancelled_on)}` : fmtFull(c.cancelled_on)}</td><td>${noticeText(c)}</td><td>${reletOf(c).length ? (hide ? 'Yes' : esc(reletOf(c).join(', '))) + ` (${Math.min(c.nights, reletNightsOf(c))}/${c.nights})` : 'No'}</td>${t ? (m => `<td>${money(m.value)}</td><td>${money(m.loss.now)}</td>`)(cxMoney(c)) : ''}</tr>`).join('')}</table>`);
 }
 
 /* ---------- cancellation money: what a cancelled stay was worth, what was kept, what was won back ---------- */
-const DEFAULT_PRICES = { from: 11, to: 3, fee: 50 }; // summer 1 Nov to end of March; $50 booking fee always kept
+const DEFAULT_PRICES = { from: 11, to: 3, fee: 50, base: 2, extra: 20 }; // nightly rate covers 2 guests; $20 per extra guest per night // summer 1 Nov to end of March; $50 booking fee always kept
 const pricesCfg = () => ({ ...DEFAULT_PRICES, ...(S.prices || {}) });
 const havePrices = () => BACHES.some(b => +pricesCfg()[b]?.summer || +pricesCfg()[b]?.winter);
 const isSummerM = (m, P) => P.from <= P.to ? m >= P.from && m <= P.to : m >= P.from || m <= P.to;
 const priceOn = (bach, date) => { const P = pricesCfg(), p = P[bach] || {}; return +(isSummerM(+date.slice(5, 7), P) ? p.summer : p.winter) || 0; };
-const stayValue = (bach, from, nights) => [...Array(nights)].reduce((s, _, i) => s + priceOn(bach, addDays(from, i)), 0);
+const stayValue = (bach, from, nights, guests) => { const P = pricesCfg(), extra = Math.max(0, (guests || 0) - P.base) * P.extra; return [...Array(nights)].reduce((s, _, i) => s + priceOn(bach, addDays(from, i)) + extra, 0); };
 const money = n => (n < 0 ? '−' : '') + '$' + Math.abs(Math.round(n)).toLocaleString('en-NZ');
 // nights of a cancelled stay that someone else rebooked
 function reletNightsOf(c) {
@@ -1721,7 +1721,7 @@ function keptUnder(c, rule, value) {
   return 0;
 }
 function cxMoney(c) {
-  const value = stayValue(c.bach, c.start_date, c.nights), rn = Math.min(c.nights, reletNightsOf(c));
+  const value = stayValue(c.bach, c.start_date, c.nights, c.guests), rn = Math.min(c.nights, reletNightsOf(c));
   const won = c.nights ? value * rn / c.nights : 0;
   const kept = { now: keptUnder(c, 'now', value), month: keptUnder(c, 'month', value), old: keptUnder(c, 'old', value) };
   // net loss = rent the stay was worth, less rent kept, less rent won back from rebooking.
@@ -1758,11 +1758,12 @@ function pricesSettingsHTML() {
       <label>Summer ends<select id="prTo">${MONTH_NAMES.map((m, i) => `<option value="${i + 1}" ${P.to === i + 1 ? 'selected' : ''}>end of ${m}</option>`).join('')}</select></label></div>
     <table class="cxrules"><tr><th>Per night</th><th>☀️ Summer</th><th>❄️ Winter</th></tr>
       ${BACHES.map(b => `<tr><td><b>Bach ${b}</b></td><td><input type="number" min="0" inputmode="decimal" class="fin" data-pr="${b}|summer" value="${P[b]?.summer ?? ''}" placeholder="$"></td><td><input type="number" min="0" inputmode="decimal" class="fin" data-pr="${b}|winter" value="${P[b]?.winter ?? ''}" placeholder="$"></td></tr>`).join('')}</table>
+    <div class="coveradd"><label>Price covers<input type="number" min="1" id="prBase" value="${P.base}"></label><label>Each extra guest, per night<input type="number" min="0" id="prExtra" value="${P.extra}"></label></div>
     <div class="coveradd"><label>Booking fee (always kept)<input type="number" min="0" id="prFee" value="${P.fee}"></label></div>
     <div class="btns"><button class="btn pri" data-act="saveprices">Save prices</button></div></div>`;
 }
 async function savePrices() {
-  const value = { from: +document.getElementById('prFrom').value, to: +document.getElementById('prTo').value, fee: +document.getElementById('prFee').value || 0 };
+  const value = { from: +document.getElementById('prFrom').value, to: +document.getElementById('prTo').value, fee: +document.getElementById('prFee').value || 0, base: +document.getElementById('prBase').value || 2, extra: +document.getElementById('prExtra').value || 0 };
   for (const el of document.querySelectorAll('[data-pr]')) { const [b, k] = el.dataset.pr.split('|'); (value[b] ||= {})[k] = el.value === '' ? null : +el.value; }
   const { error } = await put({ table: 'rihct_settings', op: 'upsert', row: { key: 'prices', value, updated_at: new Date().toISOString() }, dedupe: 'set:prices' });
   if (error) return toast('Could not save: ' + (error.message || error));
