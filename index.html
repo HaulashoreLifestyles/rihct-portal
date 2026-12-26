@@ -320,6 +320,26 @@ body.docopen{overflow:hidden}
 .pst:first-of-type{border-top:0}
 .pst>div{flex:1;min-width:0}
 .pbach{font-size:12px;font-weight:800;border:1px solid;border-radius:8px;padding:3px 7px;white-space:nowrap}
+.tiles{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:14px 0 8px}
+@media (min-width:640px){.tiles{grid-template-columns:repeat(4,1fr)}}
+.tile{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:#fff}
+.tv{font-size:26px;font-weight:800;color:var(--navy);line-height:1.1}.tv small{font-size:14px;font-weight:600;color:var(--muted)}
+.tl{font-size:13px;color:var(--muted)}
+.cxbars{display:grid;gap:8px;margin-top:6px}
+.cxbar{display:grid;grid-template-columns:110px 1fr 28px;align-items:center;gap:8px;font-size:14px}
+.cxt{background:#f1f5f9;border-radius:4px;height:14px;overflow:hidden}
+.cxt i{display:block;height:100%;background:var(--blue);border-radius:0 4px 4px 0}
+.cxt i.unc{background:#cbd0d7}
+.cxbar b{text-align:right}
+.cxrules{width:100%;border-collapse:collapse;margin-top:6px;font-size:14.5px}
+.cxrules th,.cxrules td{padding:8px 6px;border-top:1px solid var(--line);text-align:center}
+.cxrules th:first-child,.cxrules td:first-child{text-align:left}
+.cxrules th{font-size:13px;color:var(--muted);border-top:0}
+.cxrow{padding:10px 0;border-top:1px solid var(--line)}
+.cxrow:first-of-type{border-top:0}
+.cxtag{font-size:12px;font-weight:700;border-radius:999px;padding:2px 8px}
+.cxtag.in{background:var(--dbl-bg);color:var(--dbl-ink)}.cxtag.mv{background:var(--turn-bg);color:var(--turn-ink)}
+.pst.nocur{cursor:default;opacity:.85}
 </style>
 </head>
 <body>

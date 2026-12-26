@@ -5,6 +5,7 @@ import {
   bookingsFromCSV, parseICS, allBookings, applySnapshot, tasksFor, combineBach,
 } from './logic.js';
 import { parseTideCSV } from './tides.js';
+import { cancellationRows } from './cancels.js';
 
 const SUPABASE_URL = 'https://vszmctacjjcuzxhnylof.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_gB9l5bS9tDtW0ViuQDSx6g_gF6PVHof'; // public by design; data is protected by row level security
@@ -89,6 +90,7 @@ async function loadAll() {
   if (!mt.error) S.maint = mt.data;
   const fx = await sb.from('rihct_fixit').select('*').order('at', { ascending: false }).limit(300);
   if (!fx.error) S.fixit = fx.data;
+  { const cx = await sb.from('rihct_cancellations').select('*').order('cancelled_on', { ascending: false }).limit(1000); if (!cx.error) S.cancels = cx.data; }
   if (isOwner()) { const bl = await sb.from('rihct_blacklist').select('*').order('at', { ascending: false }); if (!bl.error) S.blacklist = bl.data; }
   else S.blacklist = [];
   const gn = await sb.from('rihct_guest_notes').select('*').order('at', { ascending: false });
@@ -225,6 +227,7 @@ async function importFiles(files) {
         const c = bookingsFromCSV(text);
         bach = c.bach; kind = 'csv'; bookings = c.bookings;
       }
+      const beforeAll = combineBach(bach, S.snapshots), prevAt = S.snapshots[bach]?.[kind]?.at;
       const r = applySnapshot(S.snapshots, bach, kind, bookings);
       // guests whose phone, email or guest numbers came in with this upload
       const added = [];
@@ -249,6 +252,8 @@ async function importFiles(files) {
           nights: c.nights, was: c.was ?? null, detail: c.detail ?? null, source: kind, created_by: session.user.id,
         })));
         if (ins.error) throw ins.error;
+        const cx = cancellationRows(r.changes, beforeAll, todayStr(), prevAt ? todayStr(new Date(prevAt)) : null, kind);
+        if (cx.length) await sb.from('rihct_cancellations').upsert(cx, { onConflict: 'bach,name,start_date,kind', ignoreDuplicates: true });
       }
       S.snapshots = r.snaps; nChanges += r.changes.length - added.length; done.push('Bach ' + bach);
       addedNames.push(...added.map(a => a.name.trim()));
@@ -369,10 +374,14 @@ const baseTpl = (bach, kind) => {
   return T[bach] || S.template || DEFAULT_TEMPLATE;
 };
 // earlier stays by the same guest (name, email or phone), from the bookings and CSVs the app holds
+// a booking that was later cancelled is not a stay, even if an old CSV copy still lists it
+const wasCancelled = x => (S.cancels || []).some(c => c.kind === 'cancelled' && c.bach === x.bach && c.start_date === x.start && regKey(c.name) === regKey(x.name));
+const cancelledBefore = b => (S.cancels || []).filter(c => c.kind === 'cancelled' && regKey(c.name) === regKey(b.name) && c.start_date !== b.start);
 function pastStays(b) {
   if (!b || b.blocked || !b.name) return [];
   const n = regKey(b.name), e = (b.email || '').trim().toLowerCase(), ph = digits(b.phone);
-  return bookingsNow().filter(x => !x.blocked && x.name && x.start < b.start && x.end <= b.start &&
+  const t = todayStr();
+  return bookingsNow().filter(x => !x.blocked && x.name && x.start < b.start && x.end <= b.start && x.end <= t && !wasCancelled(x) &&
     ((n && regKey(x.name) === n) || (e && (x.email || '').trim().toLowerCase() === e) || (ph.length >= 7 && digits(x.phone) === ph)));
 }
 function guestStatus(b) {
@@ -387,14 +396,15 @@ function guestStatus(b) {
 }
 // the earlier bookings behind "been before", so it can be checked before sending
 function pastStaysHTML(b, st) {
-  const past = pastStays(b).sort((x, y) => x.start < y.start ? 1 : -1);
-  if (!past.length && !st.manual) return '';
+  const past = pastStays(b).sort((x, y) => x.start < y.start ? 1 : -1), cx = cancelledBefore(b);
+  if (!past.length && !st.manual && !cx.length) return '';
   const n = regKey(b.name), e = (b.email || '').trim().toLowerCase(), ph = digits(b.phone);
   const why = x => [n && regKey(x.name) === n ? 'name' : '', e && (x.email || '').trim().toLowerCase() === e ? 'email' : '', ph.length >= 7 && digits(x.phone) === ph ? 'phone' : ''].filter(Boolean).join(', ');
   return `<div class="pastbox"><div class="pbh">↩︎ Earlier stays${past.length ? ` (${past.length})` : ''}</div>
     ${past.length ? past.map(x => `<div class="pst" data-open="${esc(bkKey(x))}"><span class="pbach ${BACH_CLASS[x.bach]}">Bach ${x.bach}</span><div><b>${fmtFull(x.start)} → ${fmtFull(x.end)}</b> · ${x.nights} night${x.nights > 1 ? 's' : ''}${guestsOf(x) != null ? ` · ${guestsOf(x)} guests` : ''}
       <div class="sub">${esc(x.name)}${regKey(x.name) !== n ? '' : ''} · matched by ${why(x)}</div></div><span class="sub">›</span></div>`).join('')
-      : '<p class="sub" style="margin:4px 0 0">Marked as been before by hand. There\'s no earlier booking for them in the app, which only has bookings from the CSVs and calendars loaded so far.</p>'}</div>`;
+      : st.manual ? '<p class="sub" style="margin:4px 0 0">Marked as been before by hand. There\'s no earlier stay for them in the app, which only has bookings from the CSVs and calendars loaded so far.</p>' : '<p class="sub" style="margin:4px 0 0">No earlier stays, so they get the first-time message.</p>'}
+    ${cx.length ? `<div class="pbh" style="margin-top:10px">✕ Booked before but cancelled (${cx.length})</div>${cx.map(c => `<div class="pst nocur"><span class="pbach ${BACH_CLASS[c.bach]}">Bach ${c.bach}</span><div><b>${fmtFull(c.start_date)} → ${fmtFull(c.end_date)}</b> · ${c.nights} night${c.nights > 1 ? 's' : ''}<div class="sub">${c.kind === 'moved' ? 'dates changed' : `cancelled ${c.cancelled_from && diffDays(c.cancelled_from, c.cancelled_on) > 1 ? `between ${fmtShort(c.cancelled_from)} and ${fmtShort(c.cancelled_on)}` : fmtFull(c.cancelled_on)}`}. Not counted as a stay.</div></div></div>`).join('')}` : ''}</div>`;
 }
 const retBadge = (st, long) => st.kind === 'same' || st.kind === 'other'
   ? ` <span class="retb" title="${KINDS[st.kind]}">↩︎${long ? ` Been before${st.where?.length ? ` (${st.where.join(', ')})` : ''}${st.n > 1 ? `, ${st.n}×` : ''}` : st.where?.length ? ` ${st.where.join(', ')}` : ''}</span>` : '';
@@ -471,7 +481,7 @@ function render() {
   const B = bookingsNow();
   const offline = !online ? `<div class="banner">${icon('info')} No signal. Showing the copy saved on this phone${S.loadedAt ? ' from ' + fmtStamp(S.loadedAt) : ''}.${outboxCount() ? ` ${outboxCount()} change${outboxCount() > 1 ? 's' : ''} will sync when you're back in range.` : ' Anything you add, tick or change will sync when you\'re back in range.'}</div>` : '';
   if (!Object.keys(S.snapshots).length && ui.tab !== 'settings') { m.innerHTML = offline + renderWelcome(); return; }
-  m.innerHTML = offline + ({ today: renderToday, calendar: renderCalendar, todos: renderTodos, changes: renderChanges, settings: renderSettings, blacklist: renderBlacklist, guestnotes: renderGuestNotes, maint: renderMaint, fixit: renderFixit }[ui.tab])(B);
+  m.innerHTML = offline + ({ today: renderToday, calendar: renderCalendar, todos: renderTodos, changes: renderChanges, settings: renderSettings, blacklist: renderBlacklist, guestnotes: renderGuestNotes, maint: renderMaint, fixit: renderFixit, cancels: renderCancels }[ui.tab])(B);
   if (ui.tab === 'changes' && S.changes.length) { L.seenChangeId = S.changes[0].id; saveLocal(); setTimeout(renderNav, 1500); }
 }
 
@@ -663,7 +673,8 @@ function renderWeek(B, seg) {
 }
 
 function renderChanges() {
-  if (!S.changes.length) return `<div class="card"><h1>What's changed</h1><p class="sub">Nothing yet. Every morning at 8 am, and whenever a CSV is uploaded, new bookings, cancellations and date changes are listed here.</p></div>`;
+  const cxCard = isOwner() ? `<div class="card"><div class="row"><h2>📉 Cancellations</h2><span class="spacer"></span><button class="btn sec" data-tab="cancels">Open (${(S.cancels || []).filter(c => c.kind === 'cancelled' && c.source !== 'history').length})</button></div><p class="sub" style="margin:4px 0 0">Every cancellation, how much notice was given, and whether the dates were rebooked.</p></div>` : '';
+  if (!S.changes.length) return `${cxCard}<div class="card"><h1>What's changed</h1><p class="sub">Nothing yet. Every morning at 8 am, and whenever a CSV is uploaded, new bookings, cancellations and date changes are listed here.</p></div>`;
   const seen = L.seenChangeId || 0;
   const rows = S.changes.map(c => {
     const label = { new: 'NEW', cancelled: 'CANCELLED', moved: 'MOVED', updated: 'UPDATED' }[c.type];
@@ -673,7 +684,7 @@ function renderChanges() {
     const lbl = c.type === 'updated' && /^details added/.test(c.detail || '') ? 'DETAILS' : label;
     return `<div class="chg ${c.id > seen ? 'unseen' : ''}" data-open="${esc(bkKey({ bach: c.bach, start: c.start, name: c.name }))}" style="cursor:pointer"><span class="ty ${c.type}">${lbl}</span><div><div>${what}</div><div class="w">Found ${fmtStamp(c.at)} · from ${c.source === 'csv' ? 'CSV upload' : 'daily calendar check'}</div></div></div>`;
   }).join('');
-  return `<div class="card"><h1>What's changed</h1><div class="sub">Newest first. Only stays that haven't finished yet are compared.</div><div style="margin-top:8px">${rows}</div></div>`;
+  return `${cxCard}<div class="card"><h1>What's changed</h1><div class="sub">Newest first. Only stays that haven't finished yet are compared.</div><div style="margin-top:8px">${rows}</div></div>`;
 }
 
 function thisPhoneHTML() {
@@ -1563,6 +1574,110 @@ function keepPending() {
 }
 const syncNote = r => r?.queued ? " Saved on this phone, and it'll sync when you're back in range." : '';
 
+/* ---------- cancellations: who cancelled, how far ahead, and whether the dates were rebooked ---------- */
+// Notice = days between the cancellation and the first night. History from old CSV exports only narrows it to a range.
+const POLICY = { now: 14, ideal: 30, half: 60 }; // current non-refundable 14 days; old rules: nothing back inside 1 month, 50% back 1–2 months
+const noticeOf = c => { const hi = diffDays(c.cancelled_from || c.cancelled_on, c.start_date), lo = diffDays(c.cancelled_on, c.start_date); return { lo: Math.max(0, lo), hi: Math.max(0, hi) }; };
+const noticeText = c => { const n = noticeOf(c); return n.hi - n.lo <= 1 ? `${n.lo} day${n.lo === 1 ? '' : 's'}` : `${n.lo}–${n.hi} days`; };
+// inside a "no refund within T days" rule: yes / no / unclear (when the range straddles the line)
+const insideRule = (c, T) => { const n = noticeOf(c); return n.hi < T ? 'yes' : n.lo >= T ? 'no' : 'unclear'; };
+const BANDS = [['Under 1 week', 0, 7], ['1–2 weeks', 7, 14], ['2–4 weeks', 14, 30], ['1–2 months', 30, 60], ['Over 2 months', 60, 99999]];
+const bandOf = c => { const n = noticeOf(c); const b = BANDS.find(([, a, z]) => n.lo >= a && n.hi < z); return b ? b[0] : 'Unclear'; };
+// was the stay rebooked by someone else? History rows carry it; newer ones are worked out from the current bookings
+function reletOf(c) {
+  if (c.source === 'history') return c.relet ? c.relet.split(',').map(x => x.split('@')[0].trim()) : [];
+  return bookingsNow().filter(b => b.bach === c.bach && !b.blocked && b.name && normName(b.name) !== normName(c.name) && b.start < c.end_date && b.end > c.start_date
+    && (!b.enquiry || !c.cancelled_from || cxEnq(b.enquiry) >= c.cancelled_from)).map(b => b.name.trim());
+}
+const cxEnq = s => { const m = String(s || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); return m ? `${m[3]}-${pad(m[2])}-${pad(m[1])}` : ''; };
+const median = a => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2); };
+function cxPeriods() {
+  const list = [['all', 'All recorded']], y = +todayStr().slice(0, 4);
+  for (let yr = 2025; yr <= y; yr++) { list.push([`s${yr}`, `Summer ${yr}–${String(yr + 1).slice(2)} (Nov–Apr)`]); if (yr + 1 <= y + 1) list.push([`w${yr + 1}`, `Winter ${yr + 1} (May–Oct)`]); }
+  list.push(['12m', 'Last 12 months']);
+  return list;
+}
+function cxFilter(list) {
+  const p = ui.cxPeriod || 'all', b = ui.cxBach || 'all', old = ui.cxSrc === 'old';
+  list = list.filter(c => old ? c.source === 'history' : c.source !== 'history');
+  let from = '0000', to = '9999';
+  if (p[0] === 's') { const yr = +p.slice(1); from = `${yr}-11-01`; to = `${yr + 1}-04-30`; }
+  if (p[0] === 'w') { const yr = +p.slice(1); from = `${yr}-05-01`; to = `${yr}-10-31`; }
+  if (p === '12m') { from = addDays(todayStr(), -365); to = todayStr(); }
+  return list.filter(c => c.start_date >= from && c.start_date <= to && (b === 'all' || c.bach === b));
+}
+function cxStats(list) {
+  const cx = list.filter(c => c.kind === 'cancelled'), mv = list.filter(c => c.kind === 'moved');
+  const relet = cx.filter(c => reletOf(c).length);
+  const mid = cx.map(c => { const n = noticeOf(c); return (n.lo + n.hi) / 2; });
+  const ahead = cx.filter(c => c.booked_on).map(c => diffDays(c.booked_on, c.start_date));
+  const rule = T => ({ yes: cx.filter(c => insideRule(c, T) === 'yes').length, no: cx.filter(c => insideRule(c, T) === 'no').length, unclear: cx.filter(c => insideRule(c, T) === 'unclear').length });
+  const half = { yes: cx.filter(c => { const n = noticeOf(c); return n.lo >= POLICY.ideal && n.hi < POLICY.half; }).length };
+  const bands = [...BANDS.map(b => b[0]), 'Unclear'].map(name => [name, cx.filter(c => bandOf(c) === name).length]);
+  return { cx, mv, relet, nights: cx.reduce((n, c) => n + c.nights, 0), notice: median(mid), ahead: median(ahead), r14: rule(POLICY.now), r30: rule(POLICY.ideal), half, bands };
+}
+function cxBarsHTML(bands) {
+  const max = Math.max(1, ...bands.map(b => b[1]));
+  return `<div class="cxbars" role="table" aria-label="Days' notice given">${bands.map(([name, n]) => `<div class="cxbar" role="row" title="${esc(name)}: ${n} cancellation${n === 1 ? '' : 's'}"><span class="cxl" role="cell">${esc(name)}</span><span class="cxt" role="cell"><i class="${name === 'Unclear' ? 'unc' : ''}" style="width:${n ? Math.max(3, n / max * 100) : 0}%"></i></span><b role="cell">${n}</b></div>`).join('')}</div>`;
+}
+function cxRuleHTML(st) {
+  const row = (label, sub, r) => `<tr><td><b>${label}</b><div class="sub">${sub}</div></td><td>${r.yes}</td><td>${r.no ?? '–'}</td><td>${r.unclear ?? '–'}</td></tr>`;
+  return `<table class="cxrules"><tr><th></th><th>Inside</th><th>Outside</th><th>Unclear</th></tr>
+    ${row('Current: 14 days', 'no refund in the last 14 days', st.r14)}
+    ${row('1 month', 'what you would like, and the old rule', st.r30)}
+    ${row('Old 50% band', 'half back between 1 and 2 months', { yes: st.half.yes })}</table>`;
+}
+function renderCancels() {
+  if (!isOwner()) return `<div class="card"><p>Not available.</p></div>`;
+  const all = S.cancels || [], list = cxFilter(all), st = cxStats(list);
+  const rows = [...list].sort((a, b) => a.cancelled_on < b.cancelled_on ? 1 : -1);
+  return `<div class="card"><div class="row"><h1>Cancellations</h1><span class="spacer"></span><button class="btn ghost" data-tab="changes">‹ Changes</button></div>
+    <div class="seg" style="margin-top:6px"><button data-cxsrc="app" class="${ui.cxSrc !== 'old' ? 'on' : ''}">Since the app started</button><button data-cxsrc="old" class="${ui.cxSrc === 'old' ? 'on' : ''}">Before (guide only)</button></div>
+    <p class="sub">${ui.cxSrc === 'old' ? '⚠️ <b>Guide only.</b> Worked out by comparing old CSV exports taken days or weeks apart (Dec 2025 to Dec 2026), so cancellation dates are ranges and some may be missed. Not included in the trust report.' : 'Cancellations caught by the daily 8 am check and CSV uploads since 16 Dec 2026. Dates are exact, so these are the figures for the trust.'}</p>
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px"><select id="cxPeriod" class="fin" style="width:auto">${cxPeriods().map(([v, l]) => `<option value="${v}" ${(ui.cxPeriod || 'all') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <div class="seg">${['all', ...BACHES].map(b => `<button data-cxbach="${b}" class="${(ui.cxBach || 'all') === b ? 'on' : ''}">${b === 'all' ? 'All' : 'Bach ' + b}</button>`).join('')}</div></div>
+    <div class="tiles">
+      <div class="tile"><div class="tv">${st.cx.length}</div><div class="tl">cancellations</div></div>
+      <div class="tile"><div class="tv">${st.nights}</div><div class="tl">nights cancelled</div></div>
+      <div class="tile"><div class="tv">${st.relet.length}<small> of ${st.cx.length}</small></div><div class="tl">rebooked by others</div></div>
+      <div class="tile"><div class="tv">${st.notice != null ? Math.round(st.notice) : '–'}<small> days</small></div><div class="tl">typical notice</div></div>
+    </div>
+    <p class="sub">Typically booked ${st.ahead != null ? `<b>${Math.round(st.ahead / 30.4)} months</b> ahead` : '–'}. ${st.mv.length} more bookings changed dates instead (not counted above).</p></div>
+  <div class="card"><h2>Refund rules</h2><p class="sub">How many cancellations fell inside each no-refund period. "Unclear" means the old exports were too far apart to tell.</p>${cxRuleHTML(st)}</div>
+  <div class="card"><h2>Notice given</h2>${cxBarsHTML(st.bands)}</div>
+  ${ui.cxSrc === 'old' ? '' : `<div class="card"><div class="row"><h2>Report for the trust</h2></div>
+    <label class="chk"><input type="checkbox" id="cxHide" ${ui.cxHide ? 'checked' : ''}> Leave guest names out</label>
+    <div class="btns"><button class="btn pri" data-act="cxreport">Open report</button></div></div>`}
+  <div class="card"><h2>All cancellations (${rows.length})</h2>
+    ${rows.length ? rows.map(c => { const rl = reletOf(c), in14 = insideRule(c, POLICY.now); return `<div class="cxrow">
+      <div class="row" style="gap:8px"><span class="pbach ${BACH_CLASS[c.bach]}">Bach ${c.bach}</span><b>${esc(c.name)}</b>${c.kind === 'moved' ? '<span class="cxtag mv">Dates changed</span>' : in14 === 'yes' ? '<span class="cxtag in">Inside 14 days</span>' : ''}</div>
+      <div class="sub">Stay ${fmtShort(c.start_date)} → ${fmtShort(c.end_date)} ${c.start_date.slice(0, 4)} · ${c.nights} night${c.nights > 1 ? 's' : ''}${c.guests ? ` · ${c.guests} guests` : ''}</div>
+      <div class="sub">Booked ${c.booked_on ? fmtFull(c.booked_on) : 'unknown'} · ${c.kind === 'moved' ? `moved to ${fmtShort(c.moved_to)}` : 'cancelled'} ${c.cancelled_from && c.cancelled_from !== c.cancelled_on && diffDays(c.cancelled_from, c.cancelled_on) > 1 ? `between ${fmtShort(c.cancelled_from)} and ${fmtShort(c.cancelled_on)}` : fmtFull(c.cancelled_on)} · <b>${noticeText(c)}</b> notice</div>
+      ${c.kind === 'cancelled' ? `<div class="sub">${rl.length ? `✓ Rebooked by ${esc(rl.join(', '))}` : 'Not rebooked'}</div>` : ''}</div>`; }).join('') : '<p class="sub">None in this period.</p>'}</div>`;
+}
+function cxReport() {
+  const list = cxFilter(S.cancels || []), st = cxStats(list), hide = document.getElementById('cxHide')?.checked;
+  ui.cxHide = hide;
+  const period = cxPeriods().find(p => p[0] === (ui.cxPeriod || 'all'))[1], bach = ui.cxBach && ui.cxBach !== 'all' ? `Bach ${ui.cxBach}` : 'Baches 78, 114 and 52';
+  const rows = [...st.cx].sort((a, b) => a.start_date < b.start_date ? -1 : 1);
+  showDoc('Cancellations report', `<h1>Cancellations report</h1><div class="muted">${esc(bach)}, Rangitoto Island · ${esc(period)} (by stay date) · prepared ${fmtStamp(new Date().toISOString())}</div>
+    <h2>Summary</h2><table>
+      <tr><td class="lbl">Cancellations</td><td>${st.cx.length} (${st.nights} nights). ${BACHES.map(b => `Bach ${b}: ${st.cx.filter(c => c.bach === b).length}`).join(', ')}</td></tr>
+      <tr><td class="lbl">Rebooked</td><td>${st.relet.length} of ${st.cx.length} had their dates rebooked by someone else, fully or partly</td></tr>
+      <tr><td class="lbl">Booked ahead</td><td>typically ${st.ahead != null ? Math.round(st.ahead / 30.4) + ' months' : 'unknown'} before the stay</td></tr>
+      <tr><td class="lbl">Notice given</td><td>typically about ${st.notice != null ? Math.round(st.notice) : '–'} days before the first night</td></tr>
+      <tr><td class="lbl">Date changes</td><td>${st.mv.length} (not counted as cancellations)</td></tr></table>
+    <h2>Against the refund rules</h2>
+    <table><tr><th>Rule</th><th>Inside</th><th>Outside</th><th>Unclear</th></tr>
+      <tr><td>Current: no refund within 14 days</td><td>${st.r14.yes}</td><td>${st.r14.no}</td><td>${st.r14.unclear}</td></tr>
+      <tr><td>1 month (preferred, and the old rule)</td><td>${st.r30.yes}</td><td>${st.r30.no}</td><td>${st.r30.unclear}</td></tr>
+      <tr><td>Old rule: 50% refund 1–2 months out</td><td>${st.half.yes}</td><td>–</td><td>–</td></tr></table>
+    <p class="muted">Recorded by the app's daily check since 16 Dec 2026, so cancellation dates are exact.</p>
+    <h2>Notice given</h2><table><tr><th>Notice</th><th>Cancellations</th></tr>${st.bands.map(([n, v]) => `<tr><td>${n}</td><td>${v}</td></tr>`).join('')}</table>
+    <h2>All cancellations</h2><table><tr>${hide ? '' : '<th>Guest</th>'}<th>Bach</th><th>Stay</th><th>Nights</th><th>Booked</th><th>Cancelled</th><th>Notice</th><th>Rebooked</th></tr>
+      ${rows.map(c => `<tr>${hide ? '' : `<td>${esc(c.name)}</td>`}<td>${c.bach}</td><td>${fmtFull(c.start_date)}</td><td>${c.nights}</td><td>${c.booked_on ? fmtFull(c.booked_on) : '–'}</td><td>${c.cancelled_from && diffDays(c.cancelled_from, c.cancelled_on) > 1 ? `${fmtShort(c.cancelled_from)} – ${fmtShort(c.cancelled_on)}` : fmtFull(c.cancelled_on)}</td><td>${noticeText(c)}</td><td>${reletOf(c).length ? (hide ? 'Yes' : esc(reletOf(c).join(', '))) : 'No'}</td></tr>`).join('')}</table>`);
+}
+
 let toastT;
 let queuedAt = 0;
 function toast(msg) {
@@ -1589,6 +1704,10 @@ document.addEventListener('click', async e => {
   if (gnb && isOwner()) { e.preventDefault(); await gnAction(gnb); return; }
   const blb = e.target.closest('[data-blform],[data-blpdf],[data-blcopy],[data-blremove]');
   if (blb && isOwner()) { e.preventDefault(); await blAction(blb); return; }
+  const cxs = e.target.closest('[data-cxsrc]');
+  if (cxs) { ui.cxSrc = cxs.dataset.cxsrc; render(); return; }
+  const cxb = e.target.closest('[data-cxbach]');
+  if (cxb) { ui.cxBach = cxb.dataset.cxbach; render(); return; }
   const fa = e.target.closest('[data-fixadd]');
   if (fa) { e.preventDefault(); openFixForm(fa.dataset.fixadd || ''); return; }
   const mb = e.target.closest('[data-mlog],[data-mdel],[data-mjobdel],[data-medit]');
@@ -1630,6 +1749,7 @@ document.addEventListener('click', async e => {
   else if (d.act === 'msave') saveMaint(el);
   else if (d.act === 'docback') closeDoc();
   else if (d.act === 'docprint') { const t = document.title; document.title = document.getElementById('docview')?.dataset.title || t; window.print(); setTimeout(() => { document.title = t; }, 1000); }
+  else if (d.act === 'cxreport') cxReport();
   else if (d.act === 'mreport') maintReport(document.getElementById('repMonth').value);
   else if (d.act === 'mremove') { const id = idOf(document.getElementById('mform').dataset.edit); if (id && confirm('Remove this entry?')) { closeModal(); await maintAction({ dataset: { mdel: id } }); } }
   else if (d.act === 'fxsave') saveFix(el);
@@ -1716,6 +1836,8 @@ document.addEventListener('change', async e => {
     return;
   }
   if (e.target.dataset?.fixdone) return tickFix(e.target);
+  if (e.target.id === 'cxPeriod') { ui.cxPeriod = e.target.value; render(); return; }
+  if (e.target.id === 'cxHide') { ui.cxHide = e.target.checked; return; }
   if (e.target.id === 'fxPhotos') { const n = e.target.files.length; document.getElementById('fxPhotoLbl').textContent = n ? `${n} photo${n > 1 ? 's' : ''} added ✓` : 'Add photos'; return; }
   if (!e.target.matches('[data-tick]')) return;
   const id = e.target.dataset.tick, on = e.target.checked;

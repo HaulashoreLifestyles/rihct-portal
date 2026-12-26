@@ -9,6 +9,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import webpush from "npm:web-push@3.6.7";
 import { parseICS, applySnapshot, combineBach, nzHour, todayStr, addDays } from "./logic.js";
 import { parseTideCSV, tideUrl } from "./tides.js";
+import { cancellationRows } from "./cancels.js";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -88,6 +89,7 @@ Deno.serve(async (req) => {
       const res = await fetch(f.url, { headers: { "User-Agent": "RIHCT-calendar-check/1.0" } });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const parsed = parseICS(await res.text());
+      const before = combineBach(f.bach, snaps), prevAt = (snaps[f.bach] as any)?.ics?.at;
       const r = applySnapshot(snaps, f.bach, "ics", parsed.bookings, at);
       snaps = r.snaps;
       const { error: se } = await db.from("rihct_snapshots").upsert({ bach: f.bach, kind: "ics", at, bookings: r.snap.bookings, coverage: r.snap.coverage });
@@ -98,6 +100,9 @@ Deno.serve(async (req) => {
           nights: c.nights, was: c.was ?? null, detail: c.detail ?? null, source: "ics",
         })));
         if (ce) throw new Error(ce.message);
+        // keep a permanent record of cancellations and date changes, with when the booking was made
+        const cx = cancellationRows(r.changes, before, todayStr(), prevAt ? todayStr(new Date(prevAt)) : null, "daily");
+        if (cx.length) await db.from("rihct_cancellations").upsert(cx, { onConflict: "bach,name,start_date,kind", ignoreDuplicates: true });
       }
       await db.from("rihct_feeds").update({ last_checked: at, last_status: `ok: ${parsed.bookings.length} entries, ${r.changes.length} changes` }).eq("bach", f.bach);
       results.push({ bach: f.bach, ok: true, entries: parsed.bookings.length, changes: r.changes });
