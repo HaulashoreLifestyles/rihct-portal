@@ -1199,7 +1199,7 @@ async function loadTidesNow(btn) {
   if (error || data?.error) return toast('Could not load tides: ' + (data?.error || error.message));
   const ok = (data.tides || []).filter(x => x.ok), bad = (data.tides || []).filter(x => !x.ok);
   await loadAll().catch(() => {}); render();
-  toast(ok.length ? `Tides loaded for ${ok.map(x => x.year).join(' and ')}.${bad.length ? ` ${bad[0].year} isn't available yet.` : ''}` : `LINZ didn't send the tides (${bad.map(x => x.error).join('; ')}). Try uploading the file instead.`);
+  toast(ok.length ? `Tides loaded for ${ok.map(x => x.year).join(' and ')}.${bad.length ? ` ${bad[0].year} isn't available yet.` : ''}` : (bad.some(x => /^HTTP|no tide rows/.test(x.error)) ? `LINZ didn't send the tides (${bad.map(x => x.error).join('; ')}). Try uploading the file instead.` : `The tides came from LINZ but couldn't be saved (${bad.map(x => x.error).join('; ')}).`));
 }
 async function uploadTides(file) {
   if (!isOwner()) return;
