@@ -212,7 +212,7 @@ textarea{width:100%;min-height:120px;border:1px solid var(--line);border-radius:
 .auth{max-width:440px;margin:30px auto}
 .auth form{display:grid;gap:12px;margin:16px 0}
 .auth label,.card label:not(.chk),#sheet label:not(.chk){display:grid;gap:6px;font-weight:600;font-size:14px;margin-top:10px}
-.auth input,.card label input,#sheet label input,.pname{font:inherit;font-size:16px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;width:100%;box-sizing:border-box}
+.auth input,.card label input,#sheet label input,.pname,#chgSearch{font:inherit;font-size:16px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;width:100%;box-sizing:border-box}
 .card label input:disabled{background:#f1f5f9;color:var(--muted)}
 .chk{display:flex;align-items:center;gap:10px;font-weight:600;margin-top:12px}
 .card .chk input,#sheet .chk input{width:22px;height:22px;flex:none;padding:0}
@@ -303,6 +303,13 @@ footer{text-align:center;color:var(--muted);font-size:13px;padding:10px 0 30px}
 .photobtn span{display:block;text-align:center;padding:12px;border:2px dashed #b6c7e3;border-radius:12px;color:var(--blue-dark);font-weight:700}
 .btn.wide{width:100%;justify-content:center;margin-top:18px;padding:13px}
 .chips{display:flex;flex-wrap:wrap;gap:8px}
+#chgChips{margin-top:10px;gap:6px}
+#chgChips .chip{border:1px solid var(--line);background:#fff;border-radius:999px;padding:6px 11px;font:inherit;font-size:13px;color:var(--ink);cursor:pointer}
+#chgChips .chip b{color:var(--muted);font-weight:700;margin-left:2px}
+#chgChips .chip.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+#chgChips .chip.on b{color:#fff}
+.chgh{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:16px 0 2px}
+#chgSearch{-webkit-appearance:none;background:#fff}
 #sheet label.chip{display:block;margin:0;cursor:pointer}
 .chip input{position:absolute;opacity:0;pointer-events:none;width:1px;height:1px}
 .chip span{display:block;padding:9px 16px;border:2px solid var(--line);border-radius:999px;font-weight:700;background:#fff}

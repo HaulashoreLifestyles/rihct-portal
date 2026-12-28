@@ -52,13 +52,15 @@ const saveLocal = () => writeJSON(LOCAL, L);
 /* ---------- database ---------- */
 const changeFromRow = r => ({ id: r.id, at: r.at, bach: r.bach, type: r.type, name: r.name, start: r.start_date, end: r.end_date, nights: r.nights, was: r.was, detail: r.detail, source: r.source });
 
+// the Changes list loads the last 30 days; "Show older" adds a month at a time
+const chgSince = () => new Date(Date.now() - 30 * 86400000 * (ui.chgMonths || 1)).toISOString();
 async function loadAll() {
   try { await flushTicks(); } catch {}
   try { await flushOutbox(); } catch {}
   const [snap, ticks, changes, settings] = await Promise.all([
     sb.from('rihct_snapshots').select('bach,kind,at,bookings,coverage'),
     sb.from('rihct_ticks').select('id,done_at').gte('id', addDays(todayStr(), -60)),
-    sb.from('rihct_changes').select('*').order('id', { ascending: false }).limit(300),
+    sb.from('rihct_changes').select('*').gte('at', chgSince()).order('id', { ascending: false }).limit(3000),
     sb.from('rihct_settings').select('key,value'),
   ]);
   for (const r of [snap, ticks, changes, settings]) if (r.error) throw r.error;
@@ -674,19 +676,95 @@ function renderWeek(B, seg) {
   return html + `</div>`;
 }
 
+const CHG_CATS = [
+  ['new', '🆕 New bookings'], ['cx', '❌ Cancellations'], ['dates', '📅 Date changes'],
+  ['guests', '👥 Guest numbers'], ['details', '📇 Details added'], ['done', '✔︎ Finished stays'],
+];
+function chgCat(c) {
+  if (c.type === 'new') return 'new';
+  if (c.type === 'cancelled') return 'cx';
+  if (c.type === 'moved') return 'dates';
+  if (/^details added/.test(c.detail || '')) return 'details';
+  if (/nights/.test(c.detail || '')) return 'dates';
+  return 'guests';
+}
+const chgDone = c => c.end < todayStr();
+// "all" leaves out details added and finished stays; a chip shows just that kind
+function chgMatch(c, cat, bach, q) {
+  if (bach !== 'all' && c.bach !== bach) return false;
+  if (q && !normName(c.name).includes(q)) return false;
+  if (cat === 'done') return chgDone(c);
+  if (q) return cat === 'all' || chgCat(c) === cat; // a name search shows everything for that guest
+  if (chgDone(c)) return false;
+  return cat === 'all' ? chgCat(c) !== 'details' : chgCat(c) === cat;
+}
+function chgRowHTML(c, seen) {
+  const label = { new: 'NEW', cancelled: 'CANCELLED', moved: 'MOVED', updated: 'UPDATED' }[c.type];
+  let what = `Bach ${c.bach}, ${esc(c.name)}${c.type !== 'cancelled' ? blBadge({ name: c.name }, true) + gnBadge({ name: c.name, start: c.start }) : ''}, ${fmtShort(c.start)} to ${fmtShort(c.end)}`;
+  if (c.type === 'moved' && c.was) what = `Bach ${c.bach}, ${esc(c.name)}, was ${fmtShort(c.was.start)} to ${fmtShort(c.was.end)}, now ${fmtShort(c.start)} to ${fmtShort(c.end)}`;
+  if (c.type === 'updated') what += `: ${esc(c.detail)}`;
+  const lbl = chgCat(c) === 'details' ? 'DETAILS' : label;
+  return `<div class="chg ${c.id > seen ? 'unseen' : ''}" data-open="${esc(bkKey({ bach: c.bach, start: c.start, name: c.name }))}" style="cursor:pointer"><span class="ty ${c.type}">${lbl}</span><div><div>${what}</div><div class="w">Found ${fmtStamp(c.at)} · from ${c.source === 'csv' ? 'CSV upload' : 'daily calendar check'}</div></div></div>`;
+}
+function chgGroup(at) {
+  const d = todayStr(new Date(at)), mon = mondayOf(todayStr());
+  if (d >= mon) return 'This week';
+  if (d >= addDays(mon, -7)) return 'Last week';
+  const x = new Date(at), n = new Date();
+  if (x.getFullYear() === n.getFullYear() && x.getMonth() === n.getMonth()) return `Earlier in ${MONTHS_LONG[x.getMonth()]}`;
+  return x.getFullYear() === n.getFullYear() ? MONTHS_LONG[x.getMonth()] : `${MONTHS_LONG[x.getMonth()]} ${x.getFullYear()}`;
+}
+function chgListHTML() {
+  const cat = ui.chgCat || 'all', bach = ui.chgBach || 'all', q = normName(ui.chgQ || '');
+  const pool = new Map(S.changes.map(c => [c.id, c]));
+  if (q) for (const c of S.chgFound || []) pool.set(c.id, c);
+  const list = [...pool.values()].filter(c => chgMatch(c, cat, bach, q)).sort((a, b) => b.id - a.id);
+  const seen = L.seenChangeId || 0;
+  let html = '', g = null;
+  for (const c of list) {
+    const h = chgGroup(c.at);
+    if (h !== g) { html += `<h3 class="chgh">${h}</h3>`; g = h; }
+    html += chgRowHTML(c, seen);
+  }
+  const span = (ui.chgMonths || 1) === 1 ? 'the last 30 days' : `the last ${ui.chgMonths} months`;
+  if (!list.length) html = `<p class="sub">${q ? (ui.chgSearching ? 'Searching…' : `No changes found for “${esc(ui.chgQ)}”.`) : `Nothing here from ${span}.`}</p>`;
+  const more = q ? `<p class="sub" style="margin-top:10px">Name searches look through every change ever recorded.</p>`
+    : `<div class="btns" style="margin-top:10px"><button class="btn sec wide" data-act="chgOlder">Show older (${span} shown)</button></div>`;
+  return html + more;
+}
+function chgChipsHTML() {
+  const bach = ui.chgBach || 'all', cat = ui.chgCat || 'all';
+  const n = k => S.changes.filter(c => chgMatch(c, k, bach, '')).length;
+  return [['all', 'All'], ...CHG_CATS].map(([k, t]) => `<button class="chip ${cat === k ? 'on' : ''}" data-chgcat="${k}">${t} <b>${n(k)}</b></button>`).join('');
+}
 function renderChanges() {
   const cxCard = isOwner() ? `<div class="card"><div class="row"><h2>📉 Cancellations</h2><span class="spacer"></span><button class="btn sec" data-tab="cancels">Open (${(S.cancels || []).filter(c => c.kind === 'cancelled' && c.source !== 'history').length})</button></div><p class="sub" style="margin:4px 0 0">Every cancellation, how much notice was given, and whether the dates were rebooked.</p></div>` : '';
-  if (!S.changes.length) return `${cxCard}<div class="card"><h1>What's changed</h1><p class="sub">Nothing yet. Every morning at 8 am, and whenever a CSV is uploaded, new bookings, cancellations and date changes are listed here.</p></div>`;
-  const seen = L.seenChangeId || 0;
-  const rows = S.changes.map(c => {
-    const label = { new: 'NEW', cancelled: 'CANCELLED', moved: 'MOVED', updated: 'UPDATED' }[c.type];
-    let what = `Bach ${c.bach}, ${esc(c.name)}${c.type !== 'cancelled' ? blBadge({ name: c.name }, true) + gnBadge({ name: c.name, start: c.start }) : ''}, ${fmtShort(c.start)} to ${fmtShort(c.end)}`;
-    if (c.type === 'moved' && c.was) what = `Bach ${c.bach}, ${esc(c.name)}, was ${fmtShort(c.was.start)} to ${fmtShort(c.was.end)}, now ${fmtShort(c.start)} to ${fmtShort(c.end)}`;
-    if (c.type === 'updated') what += `: ${esc(c.detail)}`;
-    const lbl = c.type === 'updated' && /^details added/.test(c.detail || '') ? 'DETAILS' : label;
-    return `<div class="chg ${c.id > seen ? 'unseen' : ''}" data-open="${esc(bkKey({ bach: c.bach, start: c.start, name: c.name }))}" style="cursor:pointer"><span class="ty ${c.type}">${lbl}</span><div><div>${what}</div><div class="w">Found ${fmtStamp(c.at)} · from ${c.source === 'csv' ? 'CSV upload' : 'daily calendar check'}</div></div></div>`;
-  }).join('');
-  return `${cxCard}<div class="card"><h1>What's changed</h1><div class="sub">Newest first. Only stays that haven't finished yet are compared.</div><div style="margin-top:8px">${rows}</div></div>`;
+  const bach = ui.chgBach || 'all';
+  return `${cxCard}<div class="card"><h1>What's changed</h1><div class="sub">Newest first. Found every morning at 8 am and whenever a CSV is uploaded.</div>
+    <input id="chgSearch" type="search" placeholder="Search a guest's name" value="${esc(ui.chgQ || '')}" autocomplete="off" style="margin-top:10px">
+    <div class="seg" style="margin-top:8px">${['all', ...BACHES].map(b => `<button data-chgbach="${b}" class="${bach === b ? 'on' : ''}">${b === 'all' ? 'All baches' : 'Bach ' + b}</button>`).join('')}</div>
+    <div class="chips" id="chgChips">${chgChipsHTML()}</div>
+    <div id="chgList" style="margin-top:4px">${chgListHTML()}</div></div>`;
+}
+const redrawChg = () => { const l = document.getElementById('chgList'); if (l) l.innerHTML = chgListHTML(); const c = document.getElementById('chgChips'); if (c) c.innerHTML = chgChipsHTML(); };
+let chgTimer = null;
+function chgSearch(v) {
+  ui.chgQ = v; redrawChg();
+  clearTimeout(chgTimer);
+  const q = v.trim(); if (q.length < 2 || session?.offline) return;
+  chgTimer = setTimeout(async () => {
+    ui.chgSearching = true; redrawChg();
+    const { data } = await sb.from('rihct_changes').select('*').ilike('name', `%${q.replace(/[%_,]/g, ' ')}%`).order('id', { ascending: false }).limit(300);
+    ui.chgSearching = false;
+    if (ui.chgQ.trim() !== q) return;
+    S.chgFound = (data || []).map(changeFromRow); redrawChg();
+  }, 350);
+}
+async function chgOlder() {
+  ui.chgMonths = (ui.chgMonths || 1) + 1;
+  const { data, error } = await sb.from('rihct_changes').select('*').gte('at', chgSince()).order('id', { ascending: false }).limit(3000);
+  if (error) { ui.chgMonths--; return toast("Couldn't load older changes: " + error.message); }
+  S.changes = data.map(changeFromRow); render();
 }
 
 function thisPhoneHTML() {
@@ -878,7 +956,7 @@ async function saveRegulars(value, msg) {
 }
 // a booking from the Changes list that is no longer on the calendar (e.g. cancelled)
 function openGone(key) {
-  const c = S.changes.find(x => bkKey({ bach: x.bach, start: x.start, name: x.name }) === key);
+  const c = [...S.changes, ...(S.chgFound || [])].find(x => bkKey({ bach: x.bach, start: x.start, name: x.name }) === key);
   if (!c) return;
   document.getElementById('sheet').innerHTML = `
     <div class="sh">${icon('bed')}<h2>Booking Details</h2><button class="iconbtn" data-act="close" aria-label="Close">${icon('x')}</button></div>
@@ -1798,6 +1876,10 @@ document.addEventListener('click', async e => {
   if (blb && isOwner()) { e.preventDefault(); await blAction(blb); return; }
   const cxs = e.target.closest('[data-cxsrc]');
   if (cxs) { ui.cxSrc = cxs.dataset.cxsrc; render(); return; }
+  const chc = e.target.closest('[data-chgcat]');
+  if (chc) { ui.chgCat = chc.dataset.chgcat; redrawChg(); return; }
+  const chb = e.target.closest('[data-chgbach]');
+  if (chb) { ui.chgBach = chb.dataset.chgbach; document.querySelectorAll('[data-chgbach]').forEach(x => x.classList.toggle('on', x === chb)); redrawChg(); return; }
   const cxb = e.target.closest('[data-cxbach]');
   if (cxb) { ui.cxBach = cxb.dataset.cxbach; render(); return; }
   const fa = e.target.closest('[data-fixadd]');
@@ -1825,6 +1907,7 @@ document.addEventListener('click', async e => {
   else if (d.act === 'upload') document.getElementById('file').click();
   else if (d.act === 'check') checkNow(el);
   else if (d.act === 'close') { ui.sheetKind = null; closeModal(); }
+  else if (d.act === 'chgOlder') chgOlder();
   else if (d.act === 'savetpl') {
     const value = Object.fromEntries([...document.querySelectorAll('[data-tpl]')].map(t => [t.dataset.tpl, t.value]));
     const { error } = await put({ table: 'rihct_settings', op: 'upsert', row: { key: 'templates', value, updated_at: new Date().toISOString() }, dedupe: 'set:templates' });
@@ -1942,6 +2025,7 @@ document.addEventListener('change', async e => {
   try { if (session?.offline) throw new Error('offline'); await withTimeout(flushTicks(), 10000); }
   catch { online = false; toast("No signal. Saved on this phone, and it'll sync when you're back in range."); renderNav(); }
 });
+document.addEventListener('input', e => { if (e.target.id === 'chgSearch') chgSearch(e.target.value); });
 document.getElementById('uploadBtn').addEventListener('click', () => document.getElementById('file').click());
 document.getElementById('tidefile').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) uploadTides(f); });
 document.getElementById('file').addEventListener('change', e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) importFiles(f); });
