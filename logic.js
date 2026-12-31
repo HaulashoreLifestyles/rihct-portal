@@ -119,10 +119,18 @@ export function mkBooking(b, source) {
   // "Empty night" = dates the booking coordinator has deliberately blocked out: shown as Blocked, no to-dos
   const emptyNight = /^empty night/.test(nm) || (!nm && /^\s*empty night/i.test(b.notes || ''));
   if (emptyNight) { b.name = ''; b.notes = b.notes || 'Empty night'; }
+  if (coordinatorBlock(b)) { b.notes = b.notes || b.name; b.name = ''; }
   b.hidden = false;
   b.blocked = !normName(b.name);
   b.source = source;
   return b;
+}
+// The booking coordinator closes dates (e.g. "Blocked 1 year out", or a long note about a trust holiday).
+// The calendar puts that text where a guest's name goes, so treat it as blocked, not as a guest.
+export function coordinatorBlock(b) {
+  const n = String(b.name || '').trim();
+  if (!n) return false;
+  return /^block/i.test(n) || /\n/.test(n) || n.length > 60 || (b.nights || 0) >= 28;
 }
 
 /* ---------- combine the CSV and calendar copies of one bach ---------- */
@@ -141,7 +149,7 @@ export function combineBach(bach, snaps) {
   const have = ['csv', 'ics'].filter(k => s[k]);
   if (!have.length) return [];
   // copies saved before Dec 2026 marked coordinator blocks as hidden: show them as blocked
-  const fix = b => b.hidden ? { ...b, hidden: false, blocked: true } : b;
+  const fix = b => b.hidden ? { ...b, hidden: false, blocked: true } : !b.blocked && coordinatorBlock(b) ? { ...b, notes: b.notes || b.name, name: '', blocked: true } : b;
   if (have.length === 1) return s[have[0]].bookings.map(b => ({ ...fix(b), bach }));
   // the newer copy decides which bookings exist; the other fills in details
   const [pk, sk] = s.ics.at >= s.csv.at ? ['ics', 'csv'] : ['csv', 'ics'];
@@ -149,7 +157,7 @@ export function combineBach(bach, snaps) {
   const cov = P.coverage || coverage(P.bookings);
   const out = P.bookings.map(b0 => {
     const b = fix(b0);
-    const m = Q.bookings.find(x => x.start === b.start && sameGuest(x, b));
+    const m0 = Q.bookings.find(x => x.start === b.start && sameGuest(fix(x), b)), m = m0 && fix(m0);
     const r = { ...b, bach };
     if (m) {
       for (const k of FILL) if (r[k] == null || r[k] === '') r[k] = m[k];

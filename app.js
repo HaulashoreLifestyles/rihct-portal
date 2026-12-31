@@ -1735,7 +1735,7 @@ function renderCancels() {
       <div class="row" style="gap:8px"><span class="pbach ${BACH_CLASS[c.bach]}">Bach ${c.bach}</span><b>${esc(c.name)}</b>${c.kind === 'moved' ? '<span class="cxtag mv">Dates changed</span>' : in14 === 'yes' ? '<span class="cxtag in">Inside 14 days</span>' : ''}</div>
       <div class="sub">Stay ${fmtShort(c.start_date)} → ${fmtShort(c.end_date)} ${c.start_date.slice(0, 4)} · ${c.nights} night${c.nights > 1 ? 's' : ''}${c.guests ? ` · ${c.guests} guests` : ''}</div>
       <div class="sub">Booked ${c.booked_on ? fmtFull(c.booked_on) : 'unknown'} · ${c.kind === 'moved' ? `moved to ${fmtShort(c.moved_to)}` : 'cancelled'} ${c.cancelled_from && c.cancelled_from !== c.cancelled_on && diffDays(c.cancelled_from, c.cancelled_on) > 1 ? `between ${fmtShort(c.cancelled_from)} and ${fmtShort(c.cancelled_on)}` : fmtFull(c.cancelled_on)} · <b>${noticeText(c)}</b> notice</div>
-      ${c.kind === 'cancelled' ? `<div class="sub">${rl.length ? `✓ Rebooked by ${esc(rl.join(', '))} (${Math.min(c.nights, reletNightsOf(c))} of ${c.nights} night${c.nights > 1 ? 's' : ''})` : 'Not rebooked'}${havePrices() ? (m => ` · worth ${money(m.value)}, loss ${money(m.loss.now)}`)(cxMoney(c)) : ''}</div>` : ''}</div>`; }).join('') : '<p class="sub">None in this period.</p>'}</div>`;
+      ${c.kind === 'cancelled' ? `<div class="sub">${rl.length ? `✓ Rebooked by ${esc(rl.join(', '))} (${Math.min(c.nights, reletNightsOf(c))} of ${c.nights} night${c.nights > 1 ? 's' : ''})` : 'Not rebooked'}${havePrices() ? (m => m.early ? ' · 2+ months notice, not counted as a loss' : ` · worth ${money(m.value)}, loss ${money(m.loss.now)}`)(cxMoney(c)) : ''}</div>` : ''}</div>`; }).join('') : '<p class="sub">None in this period.</p>'}</div>`;
 }
 function cxReport() {
   const list = cxFilter(S.cancels || []), st = cxStats(list), hide = document.getElementById('cxHide')?.checked;
@@ -1758,7 +1758,8 @@ function cxReport() {
       <tr><td>Old rule: 50% refund 1–2 months out</td><td>${st.half.yes}</td><td>–</td><td>–</td></tr></table>
     <p class="muted">${old ? '"Unclear": the exports were too far apart to tell which side of the line it fell.' : "Recorded by the app's daily check since 16 Dec 2026, so cancellation dates are exact."}</p>
     ${t ? `<h2>Money</h2><table>
-      <tr><td class="lbl">Bookings cancelled</td><td>${money(t.value)} in rent (${st.nights} nights)</td></tr>
+      <tr><td class="lbl">Cancelled within 2 months</td><td>${money(t.value)} in rent (${t.counted} cancellation${t.counted === 1 ? '' : 's'}, ${t.nights} nights)</td></tr>
+      ${t.early ? `<tr><td class="lbl">Not counted</td><td>${t.early} cancelled 2 months or more ahead, with time to rebook</td></tr>` : ''}
       <tr><td class="lbl">Won back</td><td>${money(t.won)} from nights rebooked by other guests</td></tr>
       <tr><td class="lbl">Booking fees kept</td><td>${money(t.fees)} ($${pricesCfg().fee} each)</td></tr></table>
       <table><tr><th>If the rule was…</th><th>Rent kept</th><th>Net loss</th></tr>
@@ -1768,7 +1769,7 @@ function cxReport() {
       <p class="muted">Net loss = rent the cancelled stays were worth, less rent kept under the rule, less rent won back by rebooking. A minus figure means the baches came out ahead: rent was kept and the nights were rebooked too. Prices: summer (${MONTH_NAMES[pricesCfg().from - 1]} to ${MONTH_NAMES[pricesCfg().to - 1]}) and winter nightly rates per bach for ${pricesCfg().base} guests, plus $${pricesCfg().extra} per extra guest per night. Where the guest count isn't known, only the base rate is used.</p>` : ''}
     <h2>Notice given</h2><table><tr><th>Notice</th><th>Cancellations</th></tr>${st.bands.map(([n, v]) => `<tr><td>${n}</td><td>${v}</td></tr>`).join('')}</table>
     <h2>All cancellations</h2><table><tr>${hide ? '' : '<th>Guest</th>'}<th>Bach</th><th>Stay</th><th>Nights</th><th>Booked</th><th>Cancelled</th><th>Notice</th><th>Rebooked</th>${t ? '<th>Worth</th><th>Loss</th>' : ''}</tr>
-      ${rows.map(c => `<tr>${hide ? '' : `<td>${esc(c.name)}</td>`}<td>${c.bach}</td><td>${fmtFull(c.start_date)}</td><td>${c.nights}</td><td>${c.booked_on ? fmtFull(c.booked_on) : '–'}</td><td>${c.cancelled_from && diffDays(c.cancelled_from, c.cancelled_on) > 1 ? `${fmtShort(c.cancelled_from)} – ${fmtShort(c.cancelled_on)}` : fmtFull(c.cancelled_on)}</td><td>${noticeText(c)}</td><td>${reletOf(c).length ? (hide ? 'Yes' : esc(reletOf(c).join(', '))) + ` (${Math.min(c.nights, reletNightsOf(c))}/${c.nights})` : 'No'}</td>${t ? (m => `<td>${money(m.value)}</td><td>${money(m.loss.now)}</td>`)(cxMoney(c)) : ''}</tr>`).join('')}</table>`);
+      ${rows.map(c => `<tr>${hide ? '' : `<td>${esc(c.name)}</td>`}<td>${c.bach}</td><td>${fmtFull(c.start_date)}</td><td>${c.nights}</td><td>${c.booked_on ? fmtFull(c.booked_on) : '–'}</td><td>${c.cancelled_from && diffDays(c.cancelled_from, c.cancelled_on) > 1 ? `${fmtShort(c.cancelled_from)} – ${fmtShort(c.cancelled_on)}` : fmtFull(c.cancelled_on)}</td><td>${noticeText(c)}</td><td>${reletOf(c).length ? (hide ? 'Yes' : esc(reletOf(c).join(', '))) + ` (${Math.min(c.nights, reletNightsOf(c))}/${c.nights})` : 'No'}</td>${t ? (m => m.early ? '<td colspan="2">not counted</td>' : `<td>${money(m.value)}</td><td>${money(m.loss.now)}</td>`)(cxMoney(c)) : ''}</tr>`).join('')}</table>`);
 }
 
 /* ---------- cancellation money: what a cancelled stay was worth, what was kept, what was won back ---------- */
@@ -1798,7 +1799,10 @@ function keptUnder(c, rule, value) {
   if (rule === 'old') return d < POLICY.ideal ? value : d < POLICY.half ? value / 2 : 0;
   return 0;
 }
+// cancelled 2 months or more ahead: no rule would ever keep rent, and there's time to rebook, so it isn't counted as a loss
+const cxCounts = c => { const n = noticeOf(c); return (n.lo + n.hi) / 2 < POLICY.half; };
 function cxMoney(c) {
+  if (!cxCounts(c)) return { value: 0, won: 0, rn: 0, kept: { now: 0, month: 0, old: 0 }, loss: { now: 0, month: 0, old: 0 }, estimate: false, early: true };
   const value = stayValue(c.bach, c.start_date, c.nights, c.guests), rn = Math.min(c.nights, reletNightsOf(c));
   const won = c.nights ? value * rn / c.nights : 0;
   const kept = { now: keptUnder(c, 'now', value), month: keptUnder(c, 'month', value), old: keptUnder(c, 'old', value) };
@@ -1809,7 +1813,8 @@ function cxMoney(c) {
 }
 function cxMoneyTotals(cx) {
   const t = { value: 0, won: 0, fees: cx.length * pricesCfg().fee, kept: { now: 0, month: 0, old: 0 }, loss: { now: 0, month: 0, old: 0 }, est: 0 };
-  for (const c of cx) { const m = cxMoney(c); t.value += m.value; t.won += m.won; for (const r of ['now', 'month', 'old']) { t.kept[r] += m.kept[r]; t.loss[r] += m.loss[r]; } if (m.estimate) t.est++; }
+  t.early = 0; t.counted = 0; t.nights = 0;
+  for (const c of cx) { const m = cxMoney(c); if (m.early) { t.early++; continue; } t.counted++; t.nights += c.nights; t.value += m.value; t.won += m.won; for (const r of ['now', 'month', 'old']) { t.kept[r] += m.kept[r]; t.loss[r] += m.loss[r]; } if (m.estimate) t.est++; }
   return t;
 }
 function cxMoneyHTML(cx) {
@@ -1817,12 +1822,12 @@ function cxMoneyHTML(cx) {
   const t = cxMoneyTotals(cx);
   return `<div class="card"><h2>💲 Money</h2>
     <div class="tiles">
-      <div class="tile"><div class="tv">${money(t.value)}</div><div class="tl">bookings cancelled</div></div>
+      <div class="tile"><div class="tv">${money(t.value)}</div><div class="tl">cancelled within 2 months</div></div>
       <div class="tile"><div class="tv">${money(t.won)}</div><div class="tl">won back by rebooking</div></div>
       <div class="tile"><div class="tv">${money(t.kept.now)}</div><div class="tl">kept (inside 14 days)</div></div>
       <div class="tile"><div class="tv" style="color:var(--dbl-ink)">${money(t.loss.now)}</div><div class="tl">net loss (14-day rule)</div></div>
     </div>
-    <p class="sub">Plus ${money(t.fees)} in $${pricesCfg().fee} booking fees kept. Net loss = booking value − rent kept − rent won back from rebooking. A minus figure means the bach came out ahead.</p>
+    <p class="sub">Plus ${money(t.fees)} in $${pricesCfg().fee} booking fees kept. Net loss = booking value − rent kept − rent won back from rebooking. A minus figure means the bach came out ahead. Only cancellations made less than 2 months before the stay are counted.${t.early ? ` ${t.early} cancellation${t.early > 1 ? 's were' : ' was'} made 2 months or more before the stay, so ${t.early > 1 ? 'they are' : 'it is'} listed but not counted as a loss.` : ''}</p>
     <table class="cxrules"><tr><th>If the rule was…</th><th>Rent kept</th><th>Net loss</th></tr>
       <tr><td><b>14 days</b><div class="sub">current</div></td><td>${money(t.kept.now)}</td><td>${money(t.loss.now)}</td></tr>
       <tr><td><b>1 month</b><div class="sub">what you'd like</div></td><td>${money(t.kept.month)}</td><td>${money(t.loss.month)}</td></tr>
