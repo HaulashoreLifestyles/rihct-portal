@@ -1,7 +1,7 @@
 // RIHCT Portal: screens, sign-in and syncing. Booking rules live in logic.js.
 const { createClient } = window.supabase; // vendor-supabase.js (supabase-js 2.120.0), kept locally so the app opens offline
 import {
-  BACHES, MONTHS, addDays, diffDays, toD, fromD, mondayOf, todayStr, normName, guestsOf, bkKey,
+  BACHES, MONTHS, coordinatorBlock, addDays, diffDays, toD, fromD, mondayOf, todayStr, normName, guestsOf, bkKey,
   bookingsFromCSV, parseICS, allBookings, applySnapshot, tasksFor, combineBach,
 } from './logic.js';
 import { parseTideCSV } from './tides.js';
@@ -50,6 +50,8 @@ const saveCache = () => writeJSON(CACHE, S);
 const saveLocal = () => writeJSON(LOCAL, L);
 
 /* ---------- database ---------- */
+// dates the booking coordinator closed are never guest changes or cancellations
+const notBlock = r => !coordinatorBlock({ name: r.name, nights: r.nights });
 const changeFromRow = r => ({ id: r.id, at: r.at, bach: r.bach, type: r.type, name: r.name, start: r.start_date, end: r.end_date, nights: r.nights, was: r.was, detail: r.detail, source: r.source });
 
 // the Changes list loads the last 30 days; "Show older" adds a month at a time
@@ -69,7 +71,7 @@ async function loadAll() {
   S.snapshots = snaps;
   S.ticks = Object.fromEntries(ticks.data.map(t => [t.id, t.done_at]));
   for (const [id, at] of Object.entries(L.pendingTicks || {})) { if (at) S.ticks[id] = at; else delete S.ticks[id]; } // not sent yet
-  S.changes = changes.data.map(changeFromRow);
+  S.changes = changes.data.filter(notBlock).map(changeFromRow);
   const tpl = settings.data.find(x => x.key === 'template');
   S.template = tpl ? tpl.value : DEFAULT_TEMPLATE;
   const tpls = settings.data.find(x => x.key === 'templates');
@@ -94,7 +96,7 @@ async function loadAll() {
   if (!mt.error) S.maint = mt.data;
   const fx = await sb.from('rihct_fixit').select('*').order('at', { ascending: false }).limit(300);
   if (!fx.error) S.fixit = fx.data;
-  { const cx = await sb.from('rihct_cancellations').select('*').order('cancelled_on', { ascending: false }).limit(1000); if (!cx.error) S.cancels = cx.data; }
+  { const cx = await sb.from('rihct_cancellations').select('*').order('cancelled_on', { ascending: false }).limit(1000); if (!cx.error) S.cancels = cx.data.filter(notBlock); }
   if (isOwner()) { const bl = await sb.from('rihct_blacklist').select('*').order('at', { ascending: false }); if (!bl.error) S.blacklist = bl.data; }
   else S.blacklist = [];
   const gn = await sb.from('rihct_guest_notes').select('*').order('at', { ascending: false });
@@ -757,14 +759,14 @@ function chgSearch(v) {
     const { data } = await sb.from('rihct_changes').select('*').ilike('name', `%${q.replace(/[%_,]/g, ' ')}%`).order('id', { ascending: false }).limit(300);
     ui.chgSearching = false;
     if (ui.chgQ.trim() !== q) return;
-    S.chgFound = (data || []).map(changeFromRow); redrawChg();
+    S.chgFound = (data || []).filter(notBlock).map(changeFromRow); redrawChg();
   }, 350);
 }
 async function chgOlder() {
   ui.chgMonths = (ui.chgMonths || 1) + 1;
   const { data, error } = await sb.from('rihct_changes').select('*').gte('at', chgSince()).order('id', { ascending: false }).limit(3000);
   if (error) { ui.chgMonths--; return toast("Couldn't load older changes: " + error.message); }
-  S.changes = data.map(changeFromRow); render();
+  S.changes = data.filter(notBlock).map(changeFromRow); render();
 }
 
 function thisPhoneHTML() {
