@@ -1714,19 +1714,25 @@ function cxStats(list) {
   const ahead = cx.filter(c => c.booked_on).map(c => diffDays(c.booked_on, c.start_date));
   const rule = T => ({ yes: cx.filter(c => insideRule(c, T) === 'yes').length, no: cx.filter(c => insideRule(c, T) === 'no').length, unclear: cx.filter(c => insideRule(c, T) === 'unclear').length });
   const half = { yes: cx.filter(c => { const n = noticeOf(c); return n.lo >= POLICY.ideal && n.hi < POLICY.half; }).length };
+  const periods = NOTICE_PERIODS.map(p => cx.filter(c => { const n = noticeOf(c); return p.lo == null ? !NOTICE_PERIODS.some(q => q.lo != null && n.lo >= q.lo && n.hi < q.hi) : n.lo >= p.lo && n.hi < p.hi; }).length);
   const bands = [...BANDS.map(b => b[0]), 'Unclear'].map(name => [name, cx.filter(c => bandOf(c) === name).length]);
-  return { cx, mv, relet, nights: cx.reduce((n, c) => n + c.nights, 0), notice: median(mid), ahead: median(ahead), r14: rule(POLICY.now), r30: rule(POLICY.ideal), half, bands };
+  return { cx, mv, relet, nights: cx.reduce((n, c) => n + c.nights, 0), notice: median(mid), ahead: median(ahead), r14: rule(POLICY.now), r30: rule(POLICY.ideal), half, bands, periods };
 }
 function cxBarsHTML(bands) {
   const max = Math.max(1, ...bands.map(b => b[1]));
   return `<div class="cxbars" role="table" aria-label="Days' notice given">${bands.map(([name, n]) => `<div class="cxbar" role="row" title="${esc(name)}: ${n} cancellation${n === 1 ? '' : 's'}"><span class="cxl" role="cell">${esc(name)}</span><span class="cxt" role="cell"><i class="${name === 'Unclear' ? 'unc' : ''}" style="width:${n ? Math.max(3, n / max * 100) : 0}%"></i></span><b role="cell">${n}</b></div>`).join('')}</div>`;
 }
-function cxRuleHTML(st) {
-  const row = (label, sub, r) => `<tr><td><b>${label}</b><div class="sub">${sub}</div></td><td>${r.yes}</td><td>${r.no ?? '–'}</td><td>${r.unclear ?? '–'}</td></tr>`;
-  return `<table class="cxrules"><tr><th></th><th>Inside</th><th>Outside</th><th>Unclear</th></tr>
-    ${row('Current: 14 days', 'no refund in the last 14 days', st.r14)}
-    ${row('1 month', 'what you would like, and the old rule', st.r30)}
-    ${row('Old 50% band', 'half back between 1 and 2 months', { yes: st.half.yes })}</table>`;
+// each cancellation counted once, by how much notice was given, with the refund each rule would give
+const NOTICE_PERIODS = [
+  { label: 'Under 14 days', lo: 0, hi: POLICY.now, refund: ['0%', '0%', '0%'] },
+  { label: '14 to 29 days', lo: POLICY.now, hi: POLICY.ideal, refund: ['100%', '0%', '0%'] },
+  { label: '30 to 59 days', lo: POLICY.ideal, hi: POLICY.half, refund: ['100%', '100%', '50%'] },
+  { label: '60 days or more', lo: POLICY.half, hi: 99999, refund: ['100%', '100%', '100%'] },
+  { label: 'Dates unclear', lo: null, refund: ['–', '–', '–'] },
+];
+function cxRuleHTML(st, cls = 'cxrules') {
+  return `<table class="${cls}"><tr><th>Notice given</th><th>How many</th><th>14-day rule</th><th>1 month rule</th><th>Old rule</th></tr>
+    ${NOTICE_PERIODS.map((p, i) => p.lo == null && !st.periods[i] ? '' : `<tr><td><b>${p.label}</b></td><td>${st.periods[i]}</td>${p.refund.map(r => `<td>${r}</td>`).join('')}</tr>`).join('')}</table>`;
 }
 function renderCancels() {
   if (!isOwner()) return `<div class="card"><p>Not available.</p></div>`;
@@ -1744,7 +1750,7 @@ function renderCancels() {
       <div class="tile"><div class="tv">${st.notice != null ? Math.round(st.notice) : '–'}<small> days</small></div><div class="tl">typical notice</div></div>
     </div>
     <p class="sub">Typically booked ${st.ahead != null ? `<b>${Math.round(st.ahead / 30.4)} months</b> ahead` : '–'}. ${st.mv.length} more bookings changed dates instead (not counted above).</p></div>
-  <div class="card"><h2>Refund rules</h2><p class="sub">How many cancellations fell inside each no-refund period. "Unclear" means the old exports were too far apart to tell.</p>${cxRuleHTML(st)}</div>
+  <div class="card"><h2>Refund rules</h2><p class="sub">Each cancellation is counted once, by how much notice was given. Read across to see the refund the guest gets under each rule. The $50 booking fee is always kept.${st.periods[4] ? ' "Dates unclear" means the old exports were too far apart to tell which period it fell in.' : ''}</p>${cxRuleHTML(st)}</div>
   ${cxMoneyHTML(st.cx)}
   <div class="card"><h2>Notice given</h2>${cxBarsHTML(st.bands)}</div>
   ${`<div class="card"><div class="row"><h2>${ui.cxSrc === 'old' ? 'Guide report (before the app)' : 'Report for the trust'}</h2></div>
@@ -1755,7 +1761,7 @@ function renderCancels() {
       <div class="row" style="gap:8px"><span class="pbach ${BACH_CLASS[c.bach]}">Bach ${c.bach}</span><b>${esc(c.name)}</b>${c.kind === 'moved' ? '<span class="cxtag mv">Dates changed</span>' : in14 === 'yes' ? '<span class="cxtag in">Inside 14 days</span>' : ''}</div>
       <div class="sub">Stay ${fmtShort(c.start_date)} → ${fmtShort(c.end_date)} ${c.start_date.slice(0, 4)} · ${c.nights} night${c.nights > 1 ? 's' : ''}${c.guests ? ` · ${c.guests} guests` : ''}</div>
       <div class="sub">Booked ${c.booked_on ? fmtFull(c.booked_on) : 'unknown'} · ${c.kind === 'moved' ? `moved to ${fmtShort(c.moved_to)}` : 'cancelled'} ${c.cancelled_from && c.cancelled_from !== c.cancelled_on && diffDays(c.cancelled_from, c.cancelled_on) > 1 ? `between ${fmtShort(c.cancelled_from)} and ${fmtShort(c.cancelled_on)}` : fmtFull(c.cancelled_on)} · <b>${noticeText(c)}</b> notice</div>
-      ${c.kind === 'cancelled' ? `<div class="sub">${rl.length ? `✓ Rebooked by ${esc(rl.join(', '))} (${Math.min(c.nights, reletNightsOf(c))} of ${c.nights} night${c.nights > 1 ? 's' : ''})` : 'Not rebooked'}${havePrices() ? (m => m.early ? ' · 2+ months notice, not counted as a loss' : ` · worth ${money(m.value)}, loss ${money(m.loss.now)}`)(cxMoney(c)) : ''}</div>` : ''}</div>`; }).join('') : '<p class="sub">None in this period.</p>'}</div>`;
+      ${c.kind === 'cancelled' ? `<div class="sub">${rl.length ? `✓ Rebooked by ${esc(rl.join(', '))} (${Math.min(c.nights, reletNightsOf(c))} of ${c.nights} night${c.nights > 1 ? 's' : ''})` : 'Not rebooked'}${havePrices() ? (m => m.early ? ' · 2+ months notice, not counted as a loss' : ` · worth ${money(m.value)}, loss ${money(m.loss[ui.cxRule || 'now'])} (${CX_RULES[ui.cxRule || 'now'].short})`)(cxMoney(c)) : ''} · old rule refund ${oldRefund(c)}</div>` : ''}</div>`; }).join('') : '<p class="sub">None in this period.</p>'}</div>`;
 }
 function cxReport() {
   const list = cxFilter(S.cancels || []), st = cxStats(list), hide = document.getElementById('cxHide')?.checked;
@@ -1772,10 +1778,8 @@ function cxReport() {
       <tr><td class="lbl">Notice given</td><td>typically about ${st.notice != null ? Math.round(st.notice) : '–'} days before the first night</td></tr>
       <tr><td class="lbl">Date changes</td><td>${st.mv.length} (not counted as cancellations)</td></tr></table>
     <h2>Against the refund rules</h2>
-    <table><tr><th>Rule</th><th>Inside</th><th>Outside</th><th>Unclear</th></tr>
-      <tr><td>Current: no refund within 14 days</td><td>${st.r14.yes}</td><td>${st.r14.no}</td><td>${st.r14.unclear}</td></tr>
-      <tr><td>1 month (preferred, and the old rule)</td><td>${st.r30.yes}</td><td>${st.r30.no}</td><td>${st.r30.unclear}</td></tr>
-      <tr><td>Old rule: 50% refund 1–2 months out</td><td>${st.half.yes}</td><td>–</td><td>–</td></tr></table>
+    ${cxRuleHTML(st, '')}
+    <p class="muted">Refund the guest gets under each rule. The $50 booking fee is always kept.</p>
     <p class="muted">${old ? '"Unclear": the exports were too far apart to tell which side of the line it fell.' : "Recorded by the app's daily check since 16 Dec 2026, so cancellation dates are exact."}</p>
     ${t ? `<h2>Money</h2><table>
       <tr><td class="lbl">Cancelled within 2 months</td><td>${money(t.value)} in rent (${t.counted} cancellation${t.counted === 1 ? '' : 's'}, ${t.nights} nights)</td></tr>
@@ -1837,15 +1841,24 @@ function cxMoneyTotals(cx) {
   for (const c of cx) { const m = cxMoney(c); if (m.early) { t.early++; continue; } t.counted++; t.nights += c.nights; t.value += m.value; t.won += m.won; for (const r of ['now', 'month', 'old']) { t.kept[r] += m.kept[r]; t.loss[r] += m.loss[r]; } if (m.estimate) t.est++; }
   return t;
 }
+const CX_RULES = {
+  now: { label: '14 days', short: '14-day rule', desc: 'Current rule: no refund if cancelled less than 14 days before the stay.' },
+  month: { label: '1 month', short: '1-month rule', desc: "What you'd like: no refund if cancelled less than a month before the stay." },
+  old: { label: 'Old rule', short: 'old rule', desc: 'Old rule: no refund under 1 month, 50% refund at 1 to 2 months, full refund at 2 months or more.' },
+};
+// the refund the guest would have had under the old rule
+const oldRefund = c => { const n = noticeOf(c), d = (n.lo + n.hi) / 2; return d < POLICY.ideal ? '0%' : d < POLICY.half ? '50%' : '100%'; };
 function cxMoneyHTML(cx) {
   if (!havePrices()) return `<div class="card"><h2>💲 Money</h2><p class="sub">Add the nightly prices in Settings › Prices to see what cancellations cost.</p><button class="btn sec" data-tab="settings">Add prices</button></div>`;
-  const t = cxMoneyTotals(cx);
+  const t = cxMoneyTotals(cx), R = ui.cxRule || 'now', RL = CX_RULES[R];
   return `<div class="card"><h2>💲 Money</h2>
+    <div class="seg" style="margin:6px 0 4px">${Object.entries(CX_RULES).map(([k, r]) => `<button data-cxrule="${k}" class="${R === k ? 'on' : ''}">${r.label}</button>`).join('')}</div>
+    <p class="sub" style="margin:0 0 8px">${RL.desc}</p>
     <div class="tiles">
       <div class="tile"><div class="tv">${money(t.value)}</div><div class="tl">cancelled within 2 months</div></div>
       <div class="tile"><div class="tv">${money(t.won)}</div><div class="tl">won back by rebooking</div></div>
-      <div class="tile"><div class="tv">${money(t.kept.now)}</div><div class="tl">kept (inside 14 days)</div></div>
-      <div class="tile"><div class="tv" style="color:var(--dbl-ink)">${money(t.loss.now)}</div><div class="tl">net loss (14-day rule)</div></div>
+      <div class="tile"><div class="tv">${money(t.kept[R])}</div><div class="tl">rent kept (${RL.short})</div></div>
+      <div class="tile"><div class="tv" style="color:var(--dbl-ink)">${money(t.loss[R])}</div><div class="tl">net loss (${RL.short})</div></div>
     </div>
     <p class="sub">Plus ${money(t.fees)} in $${pricesCfg().fee} booking fees kept. Net loss = booking value − rent kept − rent won back from rebooking. A minus figure means the bach came out ahead. Only cancellations made less than 2 months before the stay are counted.${t.early ? ` ${t.early} cancellation${t.early > 1 ? 's were' : ' was'} made 2 months or more before the stay, so ${t.early > 1 ? 'they are' : 'it is'} listed but not counted as a loss.` : ''}</p>
     <table class="cxrules"><tr><th>If the rule was…</th><th>Rent kept</th><th>Net loss</th></tr>
@@ -1901,6 +1914,8 @@ document.addEventListener('click', async e => {
   if (blb && isOwner()) { e.preventDefault(); await blAction(blb); return; }
   const cxs = e.target.closest('[data-cxsrc]');
   if (cxs) { ui.cxSrc = cxs.dataset.cxsrc; render(); return; }
+  const cxr = e.target.closest('[data-cxrule]');
+  if (cxr) { ui.cxRule = cxr.dataset.cxrule; render(); return; }
   const chc = e.target.closest('[data-chgcat]');
   if (chc) { ui.chgCat = chc.dataset.chgcat; redrawChg(); return; }
   const chb = e.target.closest('[data-chgbach]');
