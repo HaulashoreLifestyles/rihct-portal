@@ -1805,15 +1805,27 @@ const priceOn = (bach, date) => { const P = pricesCfg(), p = P[bach] || {}; retu
 const stayValue = (bach, from, nights, guests) => { const P = pricesCfg(), extra = Math.max(0, (guests || 0) - P.base) * P.extra; return [...Array(nights)].reduce((s, _, i) => s + priceOn(bach, addDays(from, i)) + extra, 0); };
 const money = n => (n < 0 ? '−' : '') + '$' + Math.abs(Math.round(n)).toLocaleString('en-NZ');
 // nights of a cancelled stay that someone else rebooked
-function reletNightsOf(c) {
-  if (c.source === 'history') return c.relet_nights || 0;
-  const nights = new Set();
+// each rebooked night, with the new guests' own guest count (null until a CSV brings it in)
+function reletNightMap(c) {
+  const nights = new Map();
   for (const b of bookingsNow()) {
     if (b.bach !== c.bach || b.blocked || !b.name || normName(b.name) === normName(c.name)) continue;
     if (b.enquiry && c.cancelled_from && cxEnq(b.enquiry) < c.cancelled_from) continue;
-    for (let i = 0; i < b.nights; i++) { const d = addDays(b.start, i); if (d >= c.start_date && d < c.end_date) nights.add(d); }
+    for (let i = 0; i < b.nights; i++) { const d = addDays(b.start, i); if (d >= c.start_date && d < c.end_date && !nights.has(d)) nights.set(d, guestsOf(b)); }
   }
-  return nights.size;
+  return nights;
+}
+function reletNightsOf(c) {
+  if (c.source === 'history') return c.relet_nights || 0;
+  return reletNightMap(c).size;
+}
+// rent won back: each rebooked night at that night's price, plus extra guests for the new booking's own guest count
+// (the cancelled booking's count until the new count is known; old guide rows only have a number of nights)
+function wonBack(c, value) {
+  if (c.source === 'history') return c.nights ? value * Math.min(c.nights, c.relet_nights || 0) / c.nights : 0;
+  const P = pricesCfg(); let won = 0, est = false;
+  for (const [d, g] of reletNightMap(c)) { if (g == null) est = true; won += priceOn(c.bach, d) + Math.max(0, ((g ?? c.guests) || 0) - P.base) * P.extra; }
+  return { won, est };
 }
 // rent kept under a rule, using the notice midpoint when old exports only give a range
 function keptUnder(c, rule, value) {
@@ -1828,17 +1840,17 @@ const cxCounts = c => { const n = noticeOf(c); return (n.lo + n.hi) / 2 < POLICY
 function cxMoney(c) {
   if (!cxCounts(c)) return { value: 0, won: 0, rn: 0, kept: { now: 0, month: 0, old: 0 }, loss: { now: 0, month: 0, old: 0 }, estimate: false, early: true };
   const value = stayValue(c.bach, c.start_date, c.nights, c.guests), rn = Math.min(c.nights, reletNightsOf(c));
-  const won = c.nights ? value * rn / c.nights : 0;
+  const wb = wonBack(c, value), won = typeof wb === 'number' ? wb : wb.won;
   const kept = { now: keptUnder(c, 'now', value), month: keptUnder(c, 'month', value), old: keptUnder(c, 'old', value) };
   // net loss = rent the stay was worth, less rent kept, less rent won back from rebooking.
   // Below zero means the bach came out ahead (rent kept and the nights rebooked as well).
   const loss = r => value - kept[r] - won;
-  return { value, won, rn, kept, loss: { now: loss('now'), month: loss('month'), old: loss('old') }, estimate: noticeOf(c).hi - noticeOf(c).lo > 1 };
+  return { value, won, rn, kept, loss: { now: loss('now'), month: loss('month'), old: loss('old') }, estimate: noticeOf(c).hi - noticeOf(c).lo > 1, wonEst: typeof wb === 'object' && wb.est };
 }
 function cxMoneyTotals(cx) {
   const t = { value: 0, won: 0, fees: cx.length * pricesCfg().fee, kept: { now: 0, month: 0, old: 0 }, loss: { now: 0, month: 0, old: 0 }, est: 0 };
   t.early = 0; t.counted = 0; t.nights = 0;
-  for (const c of cx) { const m = cxMoney(c); if (m.early) { t.early++; continue; } t.counted++; t.nights += c.nights; t.value += m.value; t.won += m.won; for (const r of ['now', 'month', 'old']) { t.kept[r] += m.kept[r]; t.loss[r] += m.loss[r]; } if (m.estimate) t.est++; }
+  for (const c of cx) { const m = cxMoney(c); if (m.early) { t.early++; continue; } t.counted++; t.nights += c.nights; if (m.wonEst) t.wonEst = (t.wonEst || 0) + 1; t.value += m.value; t.won += m.won; for (const r of ['now', 'month', 'old']) { t.kept[r] += m.kept[r]; t.loss[r] += m.loss[r]; } if (m.estimate) t.est++; }
   return t;
 }
 const CX_RULES = {
@@ -1865,7 +1877,8 @@ function cxMoneyHTML(cx) {
       <tr><td><b>14 days</b><div class="sub">current</div></td><td>${money(t.kept.now)}</td><td>${money(t.loss.now)}</td></tr>
       <tr><td><b>1 month</b><div class="sub">what you'd like</div></td><td>${money(t.kept.month)}</td><td>${money(t.loss.month)}</td></tr>
       <tr><td><b>Old rule</b><div class="sub">1 month, plus 50% at 1–2 months</div></td><td>${money(t.kept.old)}</td><td>${money(t.loss.old)}</td></tr></table>
-    ${t.est ? `<p class="sub">${t.est} cancellation${t.est > 1 ? 's' : ''} only have a range of dates, so the middle of the range is used. Treat these as estimates.</p>` : ''}</div>`;
+    ${t.est ? `<p class="sub">${t.est} cancellation${t.est > 1 ? 's' : ''} only have a range of dates, so the middle of the range is used. Treat these as estimates.</p>` : ''}
+    <p class="sub">Rebooked nights are valued at that night's price plus extra guests for the new booking's own guest count.${t.wonEst ? ` ${t.wonEst} rebooking${t.wonEst > 1 ? 's don\'t' : ' doesn\'t'} have a guest count yet, so the cancelled booking's count is used until the next CSV upload.` : ''}</p></div>`;
 }
 function pricesSettingsHTML() {
   const P = pricesCfg();
