@@ -347,6 +347,12 @@ body.docopen{overflow:hidden}
 .cxtag{font-size:12px;font-weight:700;border-radius:999px;padding:2px 8px}
 .cxtag.in{background:var(--dbl-bg);color:var(--dbl-ink)}.cxtag.mv{background:var(--turn-bg);color:var(--turn-ink)}
 .pst.nocur{cursor:default;opacity:.85}
+.pastbox details>summary{list-style:none;cursor:pointer}
+.pastbox details>summary::-webkit-details-marker{display:none}
+.pstmore{display:inline-block;margin-top:8px;font-size:13px;font-weight:700;color:var(--text-ink)}
+.pstmore::after{content:'Show ' attr(data-n) ' ▾'}
+.pastbox details[open] .pstmore::after{content:'Hide ' attr(data-n) ' ▴'}
+.pastbox details[open] .pstmore{margin-bottom:4px}
 </style>
 </head>
 <body>
