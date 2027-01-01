@@ -252,6 +252,7 @@ async function importFiles(files) {
       }
       const up = await sb.from('rihct_snapshots').upsert({ bach, kind, at: r.snap.at, bookings: r.snap.bookings, coverage: r.snap.coverage, updated_by: session.user.id });
       if (up.error) throw up.error;
+      if (r.past) { const pu = await sb.from('rihct_snapshots').upsert({ bach, kind: 'past', at: r.past.at, bookings: r.past.bookings, coverage: null, updated_by: session.user.id }); if (pu.error) throw pu.error; }
       if (r.changes.length) {
         const ins = await sb.from('rihct_changes').insert(r.changes.map(c => ({
           at: c.at, bach: c.bach, type: c.type, name: c.name, start_date: c.start, end_date: c.end,

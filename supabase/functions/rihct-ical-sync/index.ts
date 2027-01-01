@@ -94,6 +94,8 @@ Deno.serve(async (req) => {
       snaps = r.snaps;
       const { error: se } = await db.from("rihct_snapshots").upsert({ bach: f.bach, kind: "ics", at, bookings: r.snap.bookings, coverage: r.snap.coverage });
       if (se) throw new Error(se.message);
+      // stays that have started are kept in a "past" copy so they stay on the calendar
+      if (r.past) { const { error: pe } = await db.from("rihct_snapshots").upsert({ bach: f.bach, kind: "past", at, bookings: r.past.bookings, coverage: null }); if (pe) throw new Error(pe.message); }
       if (r.changes.length) {
         const { error: ce } = await db.from("rihct_changes").insert(r.changes.map((c: any) => ({
           at: c.at, bach: c.bach, type: c.type, name: c.name, start_date: c.start, end_date: c.end,

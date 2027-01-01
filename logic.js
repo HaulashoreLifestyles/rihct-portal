@@ -147,10 +147,22 @@ const FILL = ['phone', 'phoneRaw', 'email', 'adults', 'children', 'enquiry', 'ho
 export function combineBach(bach, snaps) {
   const s = snaps[bach]; if (!s) return [];
   const have = ['csv', 'ics'].filter(k => s[k]);
-  if (!have.length) return [];
+  // stays that have already started are kept in a "past" copy, because new CSVs and the calendar drop them
+  const addPast = out => {
+    const P = s.past?.bookings; if (!P?.length) return out;
+    const keys = new Set(out.map(pastKey)), starts = new Set(out.map(b => b.start));
+    const byKey = new Map(out.map(b => [pastKey(b), b]));
+    for (const b of P) {
+      const x = byKey.get(pastKey(b));
+      if (x) { for (const k of FILL) if ((x[k] == null || x[k] === '') && b[k] != null && b[k] !== '') x[k] = b[k]; }
+      else if (!starts.has(b.start)) out.push({ ...b, bach });
+    }
+    return out;
+  };
+  if (!have.length) return addPast([]);
   // copies saved before Dec 2026 marked coordinator blocks as hidden: show them as blocked
   const fix = b => b.hidden ? { ...b, hidden: false, blocked: true } : !b.blocked && coordinatorBlock(b) ? { ...b, notes: b.notes || b.name, name: '', blocked: true } : b;
-  if (have.length === 1) return s[have[0]].bookings.map(b => ({ ...fix(b), bach }));
+  if (have.length === 1) return addPast(s[have[0]].bookings.map(b => ({ ...fix(b), bach })));
   // the newer copy decides which bookings exist; the other fills in details
   const [pk, sk] = s.ics.at >= s.csv.at ? ['ics', 'csv'] : ['csv', 'ics'];
   const P = s[pk], Q = s[sk];
@@ -168,7 +180,21 @@ export function combineBach(bach, snaps) {
   });
   // keep the other copy's bookings outside the newer copy's date range (e.g. past stays from a CSV)
   if (cov) for (const b of Q.bookings) if (b.start < cov[0] || b.start > cov[1]) out.push({ ...fix(b), bach });
-  return out;
+  return addPast(out);
+}
+const pastKey = b => `${b.start}|${normName(b.name)}`;
+/** Every stay that has started by today is copied into the past copy, with its guest details, so later copies can't drop it.
+ *  Returns the new list, or null if nothing changed. */
+export function mergePast(oldPast, before, today) {
+  const m = new Map((oldPast || []).map(b => [pastKey(b), { ...b }]));
+  let changed = false;
+  for (const b of before) {
+    if (b.start >= today || b.hidden) continue;
+    const k = pastKey(b), x = m.get(k);
+    if (!x) { const { bach, ...r } = b; m.set(k, r); changed = true; continue; }
+    for (const f of FILL) if ((x[f] == null || x[f] === '') && b[f] != null && b[f] !== '') { x[f] = b[f]; changed = true; }
+  }
+  return changed ? [...m.values()].sort((a, b) => a.start.localeCompare(b.start)) : null;
 }
 export function allBookings(snaps) {
   const out = [];
@@ -222,9 +248,12 @@ export function applySnapshot(snaps, bach, kind, bookings, at = new Date().toISO
   const before = combineBach(bach, snaps);
   const oldCov = bachCoverage(snaps, bach);
   const snap = { at, bookings, coverage: coverage(bookings) };
-  const next = { ...snaps, [bach]: { ...(snaps[bach] || {}), [kind]: snap } };
+  let next = { ...snaps, [bach]: { ...(snaps[bach] || {}), [kind]: snap } };
+  const pl = mergePast(snaps[bach]?.past?.bookings, before, todayStr());
+  const past = pl && { at, bookings: pl, coverage: null };
+  if (past) next = { ...next, [bach]: { ...next[bach], past } };
   const after = combineBach(bach, next);
-  return { snaps: next, snap, changes: diffBach(bach, before, after, snap.coverage, oldCov, kind, at) };
+  return { snaps: next, snap, past, changes: diffBach(bach, before, after, snap.coverage, oldCov, kind, at) };
 }
 
 /* ---------- to-do rules ---------- */
