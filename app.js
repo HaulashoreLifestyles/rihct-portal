@@ -97,6 +97,7 @@ async function loadAll() {
   const fx = await sb.from('rihct_fixit').select('*').order('at', { ascending: false }).limit(300);
   if (!fx.error) S.fixit = fx.data;
   { const cx = await sb.from('rihct_cancellations').select('*').order('cancelled_on', { ascending: false }).limit(1000); if (!cx.error) S.cancels = cx.data.filter(notBlock); }
+  { const ps = await sb.from('rihct_past_stays').select('bach,name,start_date,end_date,nights,phone,email,guests').limit(5000); if (!ps.error) S.hist = ps.data; }
   if (isOwner()) { const bl = await sb.from('rihct_blacklist').select('*').order('at', { ascending: false }); if (!bl.error) S.blacklist = bl.data; }
   else S.blacklist = [];
   const gn = await sb.from('rihct_guest_notes').select('*').order('at', { ascending: false });
@@ -388,7 +389,11 @@ function pastStays(b) {
   if (!b || b.blocked || !b.name) return [];
   const n = regKey(b.name), e = (b.email || '').trim().toLowerCase(), ph = digits(b.phone);
   const t = todayStr();
-  return bookingsNow().filter(x => !x.blocked && x.name && x.start < b.start && x.end <= b.start && x.end <= t && !wasCancelled(x) &&
+  const live = bookingsNow(), have = new Set(live.map(x => x.bach + '|' + x.start));
+  // stays from the old CSV exports, before the app started (kept apart from the calendar)
+  const old = (S.hist || []).filter(h => !have.has(h.bach + '|' + h.start_date))
+    .map(h => ({ bach: h.bach, name: h.name, start: h.start_date, end: h.end_date, nights: h.nights, phone: h.phone, email: h.email, adults: h.guests, children: null, fromHist: true }));
+  return [...live, ...old].filter(x => !x.blocked && x.name && x.start < b.start && x.end <= b.start && x.end <= t && !wasCancelled(x) &&
     ((n && regKey(x.name) === n) || (e && (x.email || '').trim().toLowerCase() === e) || (ph.length >= 7 && digits(x.phone) === ph)));
 }
 function guestStatus(b) {
@@ -407,10 +412,13 @@ function pastStaysHTML(b, st) {
   if (!past.length && !st.manual && !cx.length) return '';
   const n = regKey(b.name), e = (b.email || '').trim().toLowerCase(), ph = digits(b.phone);
   const why = x => [n && regKey(x.name) === n ? 'name' : '', e && (x.email || '').trim().toLowerCase() === e ? 'email' : '', ph.length >= 7 && digits(x.phone) === ph ? 'phone' : ''].filter(Boolean).join(', ');
-  return `<div class="pastbox"><div class="pbh">↩︎ Earlier stays${past.length ? ` (${past.length})` : ''}</div>
-    ${past.length ? past.map(x => `<div class="pst" data-open="${esc(bkKey(x))}"><span class="pbach ${BACH_CLASS[x.bach]}">Bach ${x.bach}</span><div><b>${fmtFull(x.start)} → ${fmtFull(x.end)}</b> · ${x.nights} night${x.nights > 1 ? 's' : ''}${guestsOf(x) != null ? ` · ${guestsOf(x)} guests` : ''}
+  const per = BACHES.map(k => [k, past.filter(x => x.bach === k).length]).filter(([, c]) => c);
+  return `<div class="pastbox"><div class="pbh">↩︎ Earlier stays${past.length ? `: stayed ${past.length === 1 ? 'once' : past.length + ' times'} before` : ''}</div>
+    ${per.length ? `<div class="sub" style="margin:2px 0 6px">${per.map(([k, c]) => `Bach ${k} ×${c}`).join(' · ')} · last stay ${fmtFull(past[0].start)}</div>` : ''}
+    ${past.length ? past.map(x => x.fromHist ? `<div class="pst nocur"><span class="pbach ${BACH_CLASS[x.bach]}">Bach ${x.bach}</span><div><b>${fmtFull(x.start)} → ${fmtFull(x.end)}</b> · ${x.nights} night${x.nights > 1 ? 's' : ''}${guestsOf(x) != null ? ` · ${guestsOf(x)} guests` : ''}
+      <div class="sub">${esc(x.name)} · matched by ${why(x)} · from the old CSVs</div></div></div>` : `<div class="pst" data-open="${esc(bkKey(x))}"><span class="pbach ${BACH_CLASS[x.bach]}">Bach ${x.bach}</span><div><b>${fmtFull(x.start)} → ${fmtFull(x.end)}</b> · ${x.nights} night${x.nights > 1 ? 's' : ''}${guestsOf(x) != null ? ` · ${guestsOf(x)} guests` : ''}
       <div class="sub">${esc(x.name)}${regKey(x.name) !== n ? '' : ''} · matched by ${why(x)}</div></div><span class="sub">›</span></div>`).join('')
-      : st.manual ? '<p class="sub" style="margin:4px 0 0">Marked as been before by hand. There\'s no earlier stay for them in the app, which only has bookings from the CSVs and calendars loaded so far.</p>' : '<p class="sub" style="margin:4px 0 0">No earlier stays, so they get the first-time message.</p>'}
+      : st.manual ? '<p class="sub" style="margin:4px 0 0">Marked as been before by hand. There\'s no earlier stay for them in the app, which has stays back to December 2025.</p>' : '<p class="sub" style="margin:4px 0 0">No earlier stays, so they get the first-time message.</p>'}
     ${cx.length ? `<div class="pbh" style="margin-top:10px">✕ Booked before but cancelled (${cx.length})</div>${cx.map(c => `<div class="pst nocur"><span class="pbach ${BACH_CLASS[c.bach]}">Bach ${c.bach}</span><div><b>${fmtFull(c.start_date)} → ${fmtFull(c.end_date)}</b> · ${c.nights} night${c.nights > 1 ? 's' : ''}<div class="sub">${c.kind === 'moved' ? 'dates changed' : `cancelled ${c.cancelled_from && diffDays(c.cancelled_from, c.cancelled_on) > 1 ? `between ${fmtShort(c.cancelled_from)} and ${fmtShort(c.cancelled_on)}` : fmtFull(c.cancelled_on)}`}. Not counted as a stay.</div></div></div>`).join('')}` : ''}</div>`;
 }
 const retBadge = (st, long) => st.kind === 'same' || st.kind === 'other'
