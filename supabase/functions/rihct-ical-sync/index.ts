@@ -19,6 +19,11 @@ const cors = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
+// assurance level from a token getUser() has already checked: aal2 = signed in with an authenticator code
+function aalOf(token: string) {
+  try { return JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).aal; } catch { return null; }
+}
+
 async function loadTides(db: any, years: number[]) {
   const out: any[] = [];
   for (const y of years) {
@@ -50,6 +55,9 @@ Deno.serve(async (req) => {
   const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 
   if (body.reason === "cron") {
+    // the function is open to the internet, so the timer proves itself with a key only the database holds
+    const { data: ck } = await db.from("rihct_secrets").select("value").eq("key", "cron_key").maybeSingle();
+    if (!ck?.value || req.headers.get("x-cron-key") !== ck.value) return json({ error: "Not allowed." }, 401);
     const { data: recent } = await db.from("rihct_feeds").select("last_checked").order("last_checked", { ascending: false, nullsFirst: false }).limit(1);
     const last = recent?.[0]?.last_checked;
     const { data: hs } = await db.from("rihct_settings").select("value").eq("key", "check_hour").maybeSingle();
@@ -60,6 +68,8 @@ Deno.serve(async (req) => {
     const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
     const { data: u } = await db.auth.getUser(token);
     if (!u?.user) return json({ error: "Please sign in." }, 401);
+    // this function bypasses the database's own rules, so repeat the "code needed" one here
+    if (u.user.factors?.some((f: any) => f.status === "verified") && aalOf(token) !== "aal2") return json({ error: "Please enter your sign-in code first." }, 403);
     const { data: m } = await db.from("rihct_members").select("user_id,role").eq("user_id", u.user.id).maybeSingle();
     if (!m) return json({ error: "Your account hasn't been given access yet." }, 403);
     const { data: recent } = await db.from("rihct_feeds").select("last_checked").order("last_checked", { ascending: false, nullsFirst: false }).limit(1);

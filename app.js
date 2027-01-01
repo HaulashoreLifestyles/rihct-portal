@@ -6,10 +6,13 @@ import {
 } from './logic.js';
 import { parseTideCSV } from './tides.js';
 import { cancellationRows } from './cancels.js';
+import { mountCaptcha, takeCaptcha, passwordLeaked } from './security.js';
 
 const SUPABASE_URL = 'https://vszmctacjjcuzxhnylof.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_gB9l5bS9tDtW0ViuQDSx6g_gF6PVHof'; // public by design; data is protected by row level security
-const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
+// opened from a "forgot password" email? Read this first: createClient clears it from the address.
+let needPassword = /access_token=/.test(location.hash) && /type=recovery/.test(location.hash);
+const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true, experimental: { passkey: true } } });
 
 const BACH_CLASS = { '78': 'c78', '114': 'c114', '52': 'c52' };
 const CACHE = 'rihct.cache.v2';
@@ -38,6 +41,8 @@ const bachList = arr => 'Bach ' + (arr.length === 1 ? arr[0] : arr.slice(0, -1).
 let S = readJSON(CACHE) || { snapshots: {}, ticks: {}, changes: [], template: DEFAULT_TEMPLATE, feeds: {} };
 let L = Object.assign({ seenChangeId: 0, icsMap: {} }, readJSON(LOCAL) || {});
 let session = null, member = null, online = false;
+let needCode = false; // signed in with a password, but still owes the code from the authenticator app
+let sec = { codes: [], passkeys: null, setup: null }; // sign-in security card in Settings
 let role = L.role || 'owner', cover = L.cover || [], people = { members: [], requests: [], cover: [] };
 const isOwner = () => role === 'owner';
 const coverNow = () => { const t = todayStr(); return cover.find(c => addDays(c.start_date, -1) <= t && t <= c.end_date); };
@@ -137,7 +142,7 @@ function subscribe() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'rihct_changes' }, queueReload)
     .subscribe();
 }
-function queueReload() { clearTimeout(reloadT); reloadT = setTimeout(async () => { try { if (session?.offline) return backOnline(); await loadAll(); render(); } catch { if (online) { online = false; render(); } } }, 600); }
+function queueReload() { if (needCode) return; clearTimeout(reloadT); reloadT = setTimeout(async () => { try { if (session?.offline) return backOnline(); await loadAll(); render(); } catch { if (online) { online = false; render(); } } }, 600); }
 
 /* ---------- staying signed in with no reception ---------- */
 // Supabase can drop the sign-in when it can't refresh it with no signal. This phone remembers who
@@ -159,6 +164,7 @@ async function start() {
   else if (L.user && !(await reachable())) { session = offlineSession(); online = false; }
   else session = null;
   sb.auth.onAuthStateChange(async (ev, s) => {
+    if (ev === 'PASSWORD_RECOVERY') { needPassword = true; render(); }
     if (s) { const was = session; session = s; rememberUser(s); if (!was || was.offline) boot(); return; }
     if (!session) return;
     if (!signingOut && L.user && !(await reachable())) { session = offlineSession(); online = false; render(); return; } // no signal: stay in
@@ -191,9 +197,14 @@ async function flushTicks() {
 }
 
 async function boot() {
-  if (!session) { member = null; render(); return; }
+  if (!session) { member = null; needCode = false; render(); return; }
   try {
     if (session.offline) throw new Error('offline');
+    await loadCodes();
+    const { data: aal, error: ae } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (ae) throw ae;
+    needCode = sec.codes.length > 0 && aal.currentLevel !== 'aal2';
+    if (needCode) { render(); return; } // the database won't hand anything over until the code is in
     const { data, error } = await sb.from('rihct_members').select('user_id,role').eq('user_id', session.user.id).maybeSingle();
     if (error) throw error;
     member = !!data;
@@ -208,9 +219,96 @@ async function boot() {
       if (isOwner() || coverNow()) { await loadAll(); subscribe(); }
       else { S = { snapshots: {}, ticks: {}, changes: [], template: DEFAULT_TEMPLATE }; saveCache(); }
       if (isOwner()) await loadPeople();
+      loadPasskeys();
     }
   } catch (e) {
     online = false; member = member ?? (Object.keys(S.snapshots).length ? true : null); // offline: show the cached copy
+  }
+  render();
+}
+
+/* ---------- sign-in security: passkeys, authenticator codes, passwords ---------- */
+async function loadCodes() {
+  const { data, error } = await sb.auth.mfa.listFactors();
+  if (error) throw error;
+  sec.codes = data.totp; // verified ones only
+}
+async function loadPasskeys() {
+  const { data, error } = await sb.auth.passkey.list().catch(error => ({ error }));
+  sec.passkeys = error ? null : data || [];
+  const el = document.getElementById('secBox'); if (el && !sec.setup) el.innerHTML = securityHTML();
+}
+const authError = e => ({
+  passkey_disabled: "Passkeys aren't switched on in Supabase yet. Use your email and password for now.",
+  webauthn_credential_not_found: 'That passkey isn\'t linked to an account here. Sign in with your password, then add it again in Settings.',
+  webauthn_credential_exists: 'This device already has a passkey for your account.',
+  email_not_confirmed: 'Please tap the confirmation link in your email first.',
+}[e.code] || (e.name === 'NotAllowedError' || /not allowed|timed out|abort/i.test(e.message) ? 'Passkey cancelled.' : e.message));
+// one code box covers every phone with an authenticator app on this account
+async function verifyCode(code) {
+  let error = new Error('No authenticator app is set up.');
+  for (const f of sec.codes) { ({ error } = await sb.auth.mfa.challengeAndVerify({ factorId: f.id, code })); if (!error) return null; }
+  return error;
+}
+async function newPasswordProblem(password) {
+  return await passwordLeaked(password) ? 'That password has appeared in a known data leak, so attackers will try it. Please choose a different one.' : '';
+}
+function renderCode() {
+  return `<div class="card auth"><h1>Enter your code</h1><p class="sub">Open your authenticator app and type the 6-digit code for RIHCT Portal.</p>
+    <form id="codeForm"><label>Code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required></label>
+      <div class="btns"><button class="btn pri" type="submit">Continue</button></div><p class="sub" id="authMsg"></p></form>
+    <p class="sub"><a href="#" data-act="signout">Sign out</a></p></div>`;
+}
+function renderNewPassword() {
+  return `<div class="card auth"><h1>Choose a new password</h1>${passwordFormHTML()}</div>`;
+}
+const passwordFormHTML = () => `<form id="passForm"><label>New password<input type="password" name="password" autocomplete="new-password" minlength="8" required></label>
+  <div class="btns"><button class="btn sec" type="submit">Save new password</button></div><p class="sub" id="passMsg"></p></form>`;
+function securityHTML() {
+  const line = (x, attr, name) => `<div class="kvrow">${esc(name)} <span class="sub">added ${fmtStamp(x.created_at)}</span> <button class="iconbtn sm" ${attr}="${esc(x.id)}" aria-label="Remove">${icon('x')}</button></div>`;
+  const s = sec.setup;
+  return `<h3 class="ph">Passkey</h3>
+    <p class="sub">Sign in with your face, fingerprint or phone PIN instead of typing a password. Add one on each phone you use.</p>
+    ${(sec.passkeys || []).map(p => line(p, 'data-rmpasskey', p.friendly_name || 'Passkey')).join('')}
+    <div class="btns"><button class="btn sec" data-act="passkeyAdd">Add a passkey on this device</button></div>
+    <h3 class="ph">Authenticator app codes</h3>
+    <p class="sub">${sec.codes.length ? 'On. Signing in also needs a 6-digit code.' : 'Off. Turn this on so a stolen password is not enough to get in.'} If two people share this account, add each person's app.</p>
+    ${sec.codes.map(f => line(f, 'data-rmcode', f.friendly_name || 'Authenticator app')).join('')}
+    ${s ? `<form id="codeSetupForm"><p>Scan this with your authenticator app, or <a href="${esc(s.totp.uri)}">open it on this phone</a>.</p>
+      <img src="${esc(s.totp.qr_code)}" alt="QR code for your authenticator app" width="180" height="180" style="background:#fff">
+      <p class="sub" style="overflow-wrap:anywhere">Or type this key in by hand: <b>${esc(s.totp.secret)}</b></p>
+      <label>6-digit code from the app<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required></label>
+      <div class="btns"><button class="btn pri" type="submit">Turn on</button><button class="btn ghost" type="button" data-act="codeCancel">Cancel</button></div><p class="sub" id="codeMsg"></p></form>`
+    : `<div class="btns"><button class="btn sec" data-act="codeSetup">${sec.codes.length ? 'Add another authenticator app' : 'Turn on codes'}</button></div>`}
+    <h3 class="ph">Password</h3>${passwordFormHTML()}`;
+}
+const securityCard = () => `<div class="card"><h2>Sign-in security</h2><div id="secBox">${session?.offline || !online ? '<p class="sub">Available when you have signal.</p>' : securityHTML()}</div></div>`;
+async function securityAction(el) {
+  const d = el.dataset;
+  if (d.act === 'passkeyAdd') {
+    const { error } = await sb.auth.registerPasskey();
+    if (error) return toast(authError(error));
+    toast('Passkey added. Next time, tap Sign in with a passkey.'); await loadPasskeys();
+  } else if (d.rmpasskey) {
+    if (!confirm("Remove this passkey? It won't be able to sign in any more.")) return;
+    const { error } = await sb.auth.passkey.delete({ passkeyId: d.rmpasskey });
+    if (error) return toast(authError(error));
+    await loadPasskeys();
+  } else if (d.act === 'codeSetup') {
+    const { data: all, error: le } = await sb.auth.mfa.listFactors();
+    if (le) return toast(le.message);
+    for (const f of all.all) if (f.factor_type === 'totp' && f.status !== 'verified') await sb.auth.mfa.unenroll({ factorId: f.id }); // half-finished setups
+    const { data, error } = await sb.auth.mfa.enroll({ factorType: 'totp', issuer: 'RIHCT Portal', friendlyName: `${L.me || 'Authenticator'} ${new Date().toISOString().slice(0, 16).replace('T', ' ')}` });
+    if (error) return toast(error.message);
+    sec.setup = data;
+  } else if (d.act === 'codeCancel') {
+    const id = sec.setup?.id; sec.setup = null;
+    if (id) await sb.auth.mfa.unenroll({ factorId: id });
+  } else if (d.rmcode) {
+    if (!confirm(sec.codes.length > 1 ? 'Remove this authenticator app?' : 'Turn off codes? A password alone will be enough to sign in.')) return;
+    const { error } = await sb.auth.mfa.unenroll({ factorId: d.rmcode });
+    if (error) return toast(error.message);
+    await loadCodes();
   }
   render();
 }
@@ -498,7 +596,9 @@ function renderNav() {
 function render() {
   renderNav();
   const m = document.getElementById('main');
-  if (!session && !(member && !online)) { m.innerHTML = renderSignIn(); return; }
+  if (!session && !(member && !online)) { m.innerHTML = renderSignIn(); mountCaptcha(document.getElementById('captcha'), t => { const el = document.getElementById('authMsg'); if (el) el.textContent = t; }); return; }
+  if (needCode) { if (!document.getElementById('codeForm')) m.innerHTML = renderCode(); return; } // don't wipe a half-typed code
+  if (needPassword && session && !session.offline) { if (!document.getElementById('passForm')) m.innerHTML = renderNewPassword(); return; }
   if (member === false) { m.innerHTML = renderWaiting(); return; }
   if (member == null) { m.innerHTML = `<div class="card"><p class="sub">Loading…</p></div>`; return; }
   if (!isOwner() && !coverNow() && ui.tab !== 'settings') { m.innerHTML = renderNotCovering(); return; }
@@ -516,7 +616,8 @@ function renderSignIn() {
     <form id="authForm">
       <label>Email<input type="email" name="email" autocomplete="email" required></label>
       <label>Password<input type="password" name="password" autocomplete="${up ? 'new-password' : 'current-password'}" minlength="8" required></label>
-      <div class="btns"><button class="btn pri" type="submit">${up ? 'Create account' : 'Sign in'}</button></div>
+      <div id="captcha"></div>
+      <div class="btns"><button class="btn pri" type="submit">${up ? 'Create account' : 'Sign in'}</button>${up || !window.PublicKeyCredential ? '' : '<button class="btn sec" type="button" data-act="passkeyIn">Sign in with a passkey</button>'}</div>
       <p class="sub" id="authMsg"></p>
     </form>
     <p class="sub">${up ? 'Already have an account?' : 'First time here?'} <a href="#" data-act="${up ? 'toSignin' : 'toSignup'}">${up ? 'Sign in' : 'Create an account'}</a>
@@ -810,6 +911,7 @@ function helperSettings() {
     <p class="sub">During your cover you can see the bookings, tick off to-dos, send texts and see changes from the day before your cover started.</p></div>
   ${thisPhoneHTML()}
   <div class="card"><h2>Phone alerts</h2><div id="alertBox" class="sub">${alertStatusHTML()}</div><p class="sub">Alerts only come through while you're covering.</p></div>
+  ${securityCard()}
   <div class="card"><h2>Account</h2><p class="sub">Signed in as ${esc(session?.user?.email || '')}.</p>
     <button class="btn ghost" data-act="signout" style="color:var(--dbl-ink)">Sign out</button></div>`;
 }
@@ -885,6 +987,7 @@ function renderSettings() {
     <p class="sub">Guests who left a bach in a bad state, with photos and a report you can send to the booking coordinator.</p></div>
   ${thisPhoneHTML()}
   ${peopleHTML()}
+  ${securityCard()}
   <div class="card"><h2>Account</h2><p class="sub">Signed in as ${esc(session?.user?.email || '')}. Signing out removes the bookings saved on this device until you sign in again.</p>
     <button class="btn ghost" data-act="signout" style="color:var(--dbl-ink)">Sign out</button></div>`;
 }
@@ -1943,7 +2046,7 @@ document.addEventListener('click', async e => {
   if (ap && isOwner()) { e.preventDefault(); await savePhone(ap.dataset.addphone, !!ap.dataset.clear); return; }
   const pb = e.target.closest('[data-approve],[data-decline],[data-addcover],[data-uncover],[data-rmhelper]');
   if (pb && isOwner()) { await peopleAction(pb); return; }
-  const el = e.target.closest('[data-tab],[data-open],[data-act],[data-cal],[data-month],[data-week],[data-reg]');
+  const el = e.target.closest('[data-tab],[data-open],[data-act],[data-cal],[data-month],[data-week],[data-reg],[data-rmpasskey],[data-rmcode]');
   if (!el) { if (e.target.id === 'modal') closeModal(); return; }
   const d = el.dataset;
   if (el.tagName === 'A') e.preventDefault();
@@ -2004,31 +2107,62 @@ document.addEventListener('click', async e => {
     const b = bookingsNow().find(x => bkKey(x) === d.reg);
     if (b) { const now = !isRegular(b); await saveRegulars({ ...(S.regulars || {}), [regKey(b.name)]: now }, now ? `${firstName(b.name)} is now a regular ★` : `${firstName(b.name)} is no longer a regular.`); openBooking(d.reg); }
   }
-  else if (d.act === 'signout') { signingOut = true; delete L.user; delete L.pendingTicks; saveLocal(); await sb.auth.signOut().catch(() => {}); session = null; member = null; signingOut = false; role = 'owner'; cover = []; delete L.role; delete L.cover; saveLocal(); S = { snapshots: {}, ticks: {}, changes: [], template: DEFAULT_TEMPLATE }; saveCache(); ui.tab = 'today'; }
+  else if (d.act === 'signout') { signingOut = true; delete L.user; delete L.pendingTicks; saveLocal(); await sb.auth.signOut().catch(() => {}); session = null; member = null; needCode = needPassword = false; sec = { codes: [], passkeys: null, setup: null }; signingOut = false; role = 'owner'; cover = []; delete L.role; delete L.cover; saveLocal(); S = { snapshots: {}, ticks: {}, changes: [], template: DEFAULT_TEMPLATE }; saveCache(); ui.tab = 'today'; }
   else if (d.act === 'recheck') boot();
   else if (d.act === 'alertsOn') enableAlerts(el);
   else if (d.act === 'alertsOff') disableAlerts();
   else if (d.act === 'alertTest') { const { data, error } = await sb.functions.invoke('rihct-ical-sync', { body: { reason: 'test-push' } }); toast(error ? 'Test failed: ' + error.message : `Test alert sent to ${data.sent} phone${data.sent === 1 ? '' : 's'}.`); }
+  else if (d.act === 'passkeyAdd' || d.act === 'codeSetup' || d.act === 'codeCancel' || d.rmpasskey || d.rmcode) await securityAction(el);
+  else if (d.act === 'passkeyIn') {
+    const msg = document.getElementById('authMsg');
+    try { const { error } = await sb.auth.signInWithPasskey({ options: takeCaptcha() }); msg.textContent = error ? authError(error) : ''; }
+    catch (x) { msg.textContent = authError(x); }
+  }
   else if (d.act === 'toSignup') { ui.auth = 'signup'; render(); }
   else if (d.act === 'toSignin') { ui.auth = 'signin'; render(); }
   else if (d.act === 'forgot') {
     const email = document.querySelector('#authForm [name=email]').value.trim();
     if (!email) return (document.getElementById('authMsg').textContent = 'Type your email above first.');
-    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+    let cap; try { cap = takeCaptcha(); } catch (x) { return (document.getElementById('authMsg').textContent = x.message); }
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname, ...cap });
     document.getElementById('authMsg').textContent = error ? error.message : 'Check your email for a reset link.';
   }
 });
 document.addEventListener('submit', async e => {
-  if (e.target.id !== 'authForm') return;
+  const id = e.target.id;
+  if (!['authForm', 'codeForm', 'codeSetupForm', 'passForm'].includes(id)) return;
   e.preventDefault();
+  if (id !== 'authForm') {
+    const v = new FormData(e.target), code = String(v.get('code') || '').replace(/\s/g, '');
+    const out = e.target.querySelector('p[id$=Msg]'), btn = e.target.querySelector('[type=submit]');
+    out.textContent = '…'; btn.disabled = true;
+    try {
+      if (id === 'codeForm') {
+        const error = await verifyCode(code); if (error) throw error;
+        needCode = false; document.getElementById('main').innerHTML = ''; await boot();
+      } else if (id === 'codeSetupForm') {
+        const { error } = await sb.auth.mfa.challengeAndVerify({ factorId: sec.setup.id, code }); if (error) throw error;
+        sec.setup = null; await loadCodes(); render(); toast('Codes are on. Other devices will need to sign in again.');
+        await sb.auth.signOut({ scope: 'others' });
+      } else {
+        const password = v.get('password'), bad = await newPasswordProblem(password); if (bad) throw new Error(bad);
+        const { error } = await sb.auth.updateUser({ password }); if (error) throw error;
+        needPassword = false; document.getElementById('main').innerHTML = ''; render(); toast('Password changed. Other devices will need to sign in again.');
+        await sb.auth.signOut({ scope: 'others' });
+      }
+    } catch (x) { out.textContent = x.message; btn.disabled = false; }
+    return;
+  }
   const f = new FormData(e.target), email = f.get('email').trim(), password = f.get('password');
   const msg = document.getElementById('authMsg');
   msg.textContent = '…';
+  if (ui.auth === 'signup') { const bad = await newPasswordProblem(password); if (bad) { msg.textContent = bad; return; } }
+  let cap; try { cap = takeCaptcha(); } catch (x) { msg.textContent = x.message; return; }
   if (ui.auth === 'signup') {
-    const { data, error } = await sb.auth.signUp({ email, password, options: { emailRedirectTo: location.origin + location.pathname } });
+    const { data, error } = await sb.auth.signUp({ email, password, options: { emailRedirectTo: location.origin + location.pathname, ...cap } });
     msg.textContent = error ? error.message : data.session ? '' : 'Check your email and tap the confirmation link, then come back and sign in.';
   } else {
-    const { error } = await sb.auth.signInWithPassword({ email, password });
+    const { error } = await sb.auth.signInWithPassword({ email, password, options: cap });
     msg.textContent = error ? (error.message === 'Email not confirmed' ? 'Please tap the confirmation link in your email first.' : error.message) : '';
   }
 });
